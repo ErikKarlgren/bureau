@@ -781,10 +781,8 @@ rather than be copied.
 ## Manual check
 
 ```bash
-cargo fmt --check
-cargo check
-cargo clippy --all-targets
-cargo test
+just ci          # portable: format, check, lint and tests
+just ci-full     # adds the Lua, spelling and workflow checks
 cargo run -- tasks
 cargo run -- tasks --all
 cargo run -- tasks --filter auth

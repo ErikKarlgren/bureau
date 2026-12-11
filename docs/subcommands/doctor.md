@@ -208,10 +208,8 @@ notes use and the subset the commands understand.
 ## Manual check
 
 ```bash
-cargo fmt --check
-cargo check
-cargo clippy --all-targets
-cargo test
+just ci          # portable: format, check, lint and tests
+just ci-full     # adds the Lua, spelling and workflow checks
 cargo run -- doctor
 cargo run -- doctor | cat    # plain: no escapes reach a pipe
 NO_COLOR=1 cargo run -- doctor

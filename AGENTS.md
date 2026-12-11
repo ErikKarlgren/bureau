@@ -27,10 +27,13 @@ terminal application.
 
 ## Validate every change
 
+The canonical gate is `just ci` (portable) or `just ci-full` (adds the Lua,
+spelling and workflow checks). It runs the individual steps:
+
     cargo fmt --check
-    cargo check
-    cargo clippy --all-targets
-    cargo test
+    cargo check --locked
+    cargo clippy --all-targets --locked -- -D warnings
+    cargo test --locked
 
 Clippy is a gate here, not advice. The denied lints are in `Cargo.toml`, with
 `clippy.toml` relaxing them inside tests: don't weaken the config to fit the
