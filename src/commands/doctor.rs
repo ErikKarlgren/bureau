@@ -106,7 +106,7 @@ fn render(findings: &[doctor::Finding], root: &Path, palette: Palette) -> String
         }
 
         let path = sources::relative_text(&finding.path, root);
-        let location = format!("{path}:{}:", finding.line);
+        let location = format!("{path}:{}:{}:", finding.line, finding.column);
         let severity = match finding.severity {
             doctor::Severity::Error => palette.error(),
             doctor::Severity::Warning => palette.warning(),
@@ -428,12 +428,45 @@ mod tests {
         let (output, _) = run_in(scratch.path(), Palette::ON).unwrap();
 
         assert!(
-            output.contains("\x1b[36mentries/2026-09-20.md:1:\x1b[0m"),
+            output.contains("\x1b[36mentries/2026-09-20.md:1:1:\x1b[0m"),
             "{output:?}"
         );
         assert!(
             output.contains("\x1b[1;33mWarning: missing '## Worked on Dossiers'"),
             "{output:?}"
+        );
+    }
+
+    #[test]
+    fn findings_print_the_line_and_the_column() {
+        let scratch = Scratch::new("doctor-column").unwrap();
+        scratch
+            .write("dossiers/1 - column.md", "# 1\n## Worklog\n  - [ ]\n")
+            .unwrap();
+
+        let (output, _) = run_plain(&scratch);
+
+        assert!(
+            output.contains("dossiers/1 - column.md:3:3: Warning: empty task"),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn a_link_finding_points_at_the_link() {
+        let scratch = Scratch::new("doctor-link-column").unwrap();
+        scratch
+            .write(
+                "dossiers/1 - link.md",
+                "# 1\n## Worklog\n- [missing](<../missing.md>)\n",
+            )
+            .unwrap();
+
+        let (output, _) = run_plain(&scratch);
+
+        assert!(
+            output.contains("dossiers/1 - link.md:3:3: Warning: link target"),
+            "{output}"
         );
     }
 }

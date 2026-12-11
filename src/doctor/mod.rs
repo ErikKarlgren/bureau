@@ -81,6 +81,8 @@ pub struct Finding {
     pub path: PathBuf,
     /// The 1-based line, or 1 for a whole-file finding.
     pub line: usize,
+    /// The 1-based byte column, or 1 for a whole-line or whole-file finding.
+    pub column: usize,
     /// How seriously to take it.
     pub severity: Severity,
     /// What is wrong.
@@ -100,10 +102,22 @@ impl Finding {
         Self {
             path: path.to_path_buf(),
             line,
+            column: 1,
             severity,
             message: message.into(),
             check,
         }
+    }
+
+    /// Point the finding at a byte column other than the start of its line.
+    ///
+    /// `column` is 1-based and counted in bytes, like an editor's `%c`; a tab
+    /// counts as its one byte. Findings that are about a whole line or file
+    /// keep the default of 1.
+    #[must_use]
+    pub(super) const fn at_column(mut self, column: usize) -> Self {
+        self.column = column;
+        self
     }
 }
 
@@ -116,7 +130,12 @@ pub fn unreadable(path: &Path, message: String) -> Finding {
 /// Put findings in the order the command prints them.
 pub fn sort(findings: &mut [Finding]) {
     findings.sort_by(|left, right| {
-        (&left.path, left.line, left.check).cmp(&(&right.path, right.line, right.check))
+        (&left.path, left.line, left.column, left.check).cmp(&(
+            &right.path,
+            right.line,
+            right.column,
+            right.check,
+        ))
     });
 }
 

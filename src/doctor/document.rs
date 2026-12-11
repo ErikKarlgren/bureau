@@ -6,7 +6,7 @@ pub(super) struct Document {
     headings: Vec<Heading>,
     bullets: Vec<Bullet>,
     links: Vec<Link>,
-    unclosed_fence: Option<usize>,
+    unclosed_fence: Option<(usize, usize)>,
     line_count: usize,
 }
 
@@ -17,12 +17,12 @@ impl Document {
             line_count: lines.len(),
             ..Self::default()
         };
-        let mut fence: Option<(Fence, usize)> = None;
+        let mut fence: Option<(Fence, usize, usize)> = None;
 
         for (index, line) in lines.iter().enumerate() {
             let number = index.saturating_add(1);
 
-            if let Some((open, _)) = fence {
+            if let Some((open, _, _)) = fence {
                 if open.closes(line) {
                     fence = None;
                 }
@@ -30,7 +30,10 @@ impl Document {
             }
 
             if let Some(open) = Fence::opening(line) {
-                fence = Some((open, number));
+                let indent = line
+                    .len()
+                    .saturating_sub(line.trim_start_matches(' ').len());
+                fence = Some((open, number, indent.saturating_add(1)));
                 continue;
             }
 
@@ -46,7 +49,7 @@ impl Document {
             }
         }
 
-        document.unclosed_fence = fence.map(|(_, line)| line);
+        document.unclosed_fence = fence.map(|(_, line, column)| (line, column));
         document
     }
 
@@ -99,7 +102,7 @@ impl Document {
         &self.links
     }
 
-    pub(super) const fn unclosed_fence(&self) -> Option<usize> {
+    pub(super) const fn unclosed_fence(&self) -> Option<(usize, usize)> {
         self.unclosed_fence
     }
 }
@@ -119,10 +122,19 @@ pub(super) struct Heading {
     pub(super) raw: String,
 }
 
+impl Heading {
+    /// The 1-based byte column of the heading's first `#`.
+    pub(super) const fn column(&self) -> usize {
+        self.indent.saturating_add(1)
+    }
+}
+
 /// One list item.
 #[derive(Debug, Clone)]
 pub(super) struct Bullet {
     pub(super) line: usize,
+    /// The 1-based byte column of the list marker.
+    pub(super) column: usize,
     pub(super) marker: BulletMarker,
     pub(super) text: String,
 }
@@ -140,6 +152,8 @@ pub(super) enum BulletMarker {
 #[derive(Debug, Clone)]
 pub(super) struct Link {
     pub(super) line: usize,
+    /// The 1-based byte column of the link's opening `[`.
+    pub(super) column: usize,
     pub(super) target: String,
     pub(super) angle: bool,
     pub(super) malformed: bool,
@@ -211,14 +225,10 @@ fn parse_links(line: &str) -> Vec<Link> {
 
     while let Some(found) = line.get(search..).and_then(|rest| rest.find("](")) {
         let close = search.saturating_add(found);
-        if line
-            .get(..close)
-            .and_then(|before| before.rfind('['))
-            .is_none()
-        {
+        let Some(open) = line.get(..close).and_then(|before| before.rfind('[')) else {
             search = close.saturating_add(2);
             continue;
-        }
+        };
 
         let after = close.saturating_add(2);
         let rest = line.get(after..).unwrap_or("");
@@ -227,6 +237,7 @@ fn parse_links(line: &str) -> Vec<Link> {
 
         links.push(Link {
             line: 0,
+            column: open.saturating_add(1),
             target,
             angle,
             malformed,
@@ -240,7 +251,8 @@ fn parse_links(line: &str) -> Vec<Link> {
 
 /// Parse a bullet, outside a fenced block.
 fn parse_bullet(line: &str, number: usize) -> Option<Bullet> {
-    let (_, rest) = split_indent(line);
+    let (indent, rest) = split_indent(line);
+    let column = indent.len().saturating_add(1);
 
     let (marker, text) = if let Some(after) = rest.strip_prefix('-') {
         let starts_task = after.trim_start().starts_with('[');
@@ -278,6 +290,7 @@ fn parse_bullet(line: &str, number: usize) -> Option<Bullet> {
 
     Some(Bullet {
         line: number,
+        column,
         marker,
         text: text.to_owned(),
     })
