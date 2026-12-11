@@ -159,6 +159,15 @@
       - Make the small dependency footprint a selling point: five direct dependencies (anyhow, chrono, clap, dialoguer, sanitise-file-name) and 68 crates in `Cargo.lock`, so a cold `cargo build --release` takes seconds and `cargo install` is not a coffee break. The whole point is that a single self-contained binary drops into a notes repository without dragging a toolchain-sized dependency tree behind it.
       - The repo owner shall write the readme themselves and manually, so the LLM must simply help them brainstorm, structure the file and fix typos and wording issues
       - This tool should also work well enough with Obsidian, Joplin, ... right?
+- [ ] Rework the documentation so it stops reading like pure AI slop. The
+      subcommand pages restate themselves: the same rule shows up under Usage,
+      Output and Checks, prose and tables say the same thing twice, and
+      decisions nobody asked about get a paragraph of justification.
+      `docs/subcommands/doctor.md` is the clearest example of the shape. Keep
+      the facts -- command shapes, file formats, deliberate omissions -- and cut
+      the rest: one example per idea, shorter sections, fewer tables. The repo
+      owner should do the final pass by hand, like the README, with an LLM only
+      helping with structure, typos and wording.
 - [ ] Add a logo to the readme. I'm thinking of a drawer full of dossiers, maybe showing git-related. I wonder if I should really make it with AI due to ethical concerns, even if most of the code here has been written by deepseek.
 - [ ] Shell completion for bash and fish
 - [ ] Fix commit behavior. Whenever any `bureau` command is run, all files dependant on `bureau` (for now only entries/ and dossiers/) need to be committed. Need to discuss whether to create 1 commit per file, 1 commit per type of file (e.g. 1 commit for all daily entries, another for all dossiers). The problem to fix is that, after manually editing some files already created with `bureau new`, the changes aren't committed automatically, and then the user needs to do so manually, which is undesired.
