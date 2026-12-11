@@ -653,3 +653,26 @@ fn an_escaped_link_label_is_not_a_warning() {
         "{found:?}"
     );
 }
+
+#[test]
+fn a_label_with_syntax_outside_the_entry_is_a_warning_too() {
+    // Not just the entry's index: doctor is there to keep the links in the
+    // whole repository working, and a bracketed name pasted into a dossier is
+    // as broken there as it is in an entry.
+    let input = Input {
+        dossiers: vec![note(
+            "dossiers/a.md",
+            "## Worklog\n- see [[1234] task](<../dossiers/[1234] task.md>)\n",
+        )],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[("dossiers/[1234] task.md", true)]);
+
+    assert!(
+        found
+            .iter()
+            .any(|finding| finding.message.contains("escape each syntax character")),
+        "{found:?}"
+    );
+}

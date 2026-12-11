@@ -39,6 +39,8 @@ pub(super) fn check_links(
             continue;
         }
 
+        check_label(note, link, findings);
+
         if !link.angle && link.target.chars().any(char::is_whitespace) {
             findings.push(Finding::new(
                 note.path,
@@ -76,6 +78,30 @@ pub(super) fn check_links(
             Some(true) => {}
         }
     }
+}
+
+/// Warn about a label markdown does not read as the text it shows.
+///
+/// A label is text the reader sees, not a path: `[[1234] task]` is one link in
+/// `CommonMark` but two in neovim, and a backtick or an unbalanced bracket ends
+/// it everywhere. `bureau worklog` escapes the label it writes; a link written
+/// by hand, or before that escaping, can still carry the bare text, and its
+/// author is the one who can put the backslashes in.
+fn check_label(note: &Parsed<'_>, link: &Link, findings: &mut Vec<Finding>) {
+    if !crate::worklog::label_needs_escape(&link.label) {
+        return;
+    }
+
+    findings.push(Finding::new(
+        note.path,
+        link.line,
+        Severity::Warning,
+        Check::Link,
+        format!(
+            "link label '{}' contains markdown syntax; escape each syntax character with a backslash",
+            link.label
+        ),
+    ));
 }
 
 pub(super) fn entry_links(document: &Document, section: &Heading) -> Vec<String> {
