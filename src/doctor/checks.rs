@@ -42,25 +42,31 @@ fn check_name(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
 
 /// Warn about the characters a link to the file would read as something else.
 ///
-/// `#` starts a fragment and `%` starts a percent escape in the target half of
-/// a link, so `a#b.md` is read as `a` with a fragment: `bureau` writes links
-/// from the file name and reads one back up to its `#` or `?`, so a file named
-/// that way cannot be linked to at all. Renaming is the fix, and saying so is
-/// the only useful thing a check can do.
+/// `#` starts a fragment, and `%` starts a percent escape once two hex digits
+/// follow it, so `a#b.md` is read as `a` with a fragment and `50%20off.md` as
+/// `50 off.md`. `bureau` writes links from the file name and reads one back up
+/// to its `#` or `?`, so a file named that way cannot be linked to at all, or
+/// only by the readers that happen not to decode it. Renaming is the fix, and
+/// saying so is the only useful thing a check can do.
 fn check_name_a_link_cannot_carry(note: &Parsed<'_>, name: &str, findings: &mut Vec<Finding>) {
-    for (character, reads_as) in [
-        ('#', "a markdown link reads as the start of a fragment"),
-        ('%', "a link reader decodes as a percent escape"),
-    ] {
-        if name.contains(character) {
-            findings.push(Finding::new(
-                note.path,
-                1,
-                Severity::Warning,
-                Check::Name,
-                format!("file name contains '{character}', which {reads_as}; rename the file to link to it"),
-            ));
-        }
+    if name.contains('#') {
+        findings.push(Finding::new(
+            note.path,
+            1,
+            Severity::Warning,
+            Check::Name,
+            "file name contains '#', which a markdown link reads as the start of a fragment; rename the file to link to it",
+        ));
+    }
+
+    if crate::dossier::has_percent_escape(name) {
+        findings.push(Finding::new(
+            note.path,
+            1,
+            Severity::Warning,
+            Check::Name,
+            "file name contains '%', which a link reader decodes as a percent escape; rename the file to link to it",
+        ));
     }
 }
 

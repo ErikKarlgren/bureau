@@ -604,6 +604,25 @@ fn a_percent_in_a_file_name_is_a_warning() {
     );
 }
 
+#[test]
+fn a_percent_that_is_not_an_escape_is_not_a_warning() {
+    // `100%.md` is reached by a link to `100%.md`: no decoder reads `%.` as an
+    // escape, so there is nothing to rename.
+    let input = Input {
+        dossiers: vec![note("dossiers/100%.md", "## Worklog\n")],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[]);
+
+    assert!(
+        found
+            .iter()
+            .all(|finding| !finding.message.contains("percent escape")),
+        "{found:?}"
+    );
+}
+
 /// A dossier named `[1234] task`, and an entry linking it with `label`.
 fn a_dossier_named_with_brackets(label: &str) -> Input {
     Input {
