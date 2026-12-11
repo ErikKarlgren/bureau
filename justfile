@@ -2,10 +2,11 @@
 # anyone without the extra linters installed can run. `just ci-full` adds the
 # Lua, spell and workflow checks the Ubuntu CI job runs.
 #
-# The Rust toolchain is pinned by `rust-toolchain.toml`. `just`, `typos` and
-# `zizmor` are pinned by the `taiki-e/install-action` commit in
-# `.github/workflows/ci.yml`; stylua, actionlint and Neovim are pinned by the
-# version variables there.
+# The Rust toolchain is pinned by `rust-toolchain.toml`. The Ubuntu job gets
+# `just`, `typos` and `zizmor` from the pinned `taiki-e/install-action` commit;
+# the Windows job installs a pinned, checksum-verified `just`. stylua,
+# actionlint and Neovim are pinned by the version variables in
+# `.github/workflows/ci.yml`.
 
 # The portable gate: Rust format, check, lint and tests.
 ci: fmt check lint test

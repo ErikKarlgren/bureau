@@ -14,12 +14,14 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  JUST_VERSION: "1.59.0"
   STYLUA_VERSION: "2.6.0"
   ACTIONLINT_VERSION: "1.7.12"
   NVIM_VERSION: "0.12.6"
   # SHA-256 of the exact release archives above; keep these in step with the
   # versions. The actionlint hash is also published as
   # actionlint_${ACTIONLINT_VERSION}_checksums.txt.
+  JUST_WINDOWS_SHA256: "9c5463e2d0974e31bee71346aa5cbf19167de1585a4abc1bae7b3b04604ea9c0"
   STYLUA_SHA256: "a485f72bbfa22e4642e77a84b5edc2611a5cab7477b34e2e709dd8f78e919895"
   ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
   NVIM_LINUX_SHA256: "474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87"
@@ -97,9 +99,22 @@ jobs:
           # Only save from main, so a pull request cannot poison the cache.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        with:
-          tool: just
+      # install-action needs `unzip` to install just on Windows, and the runner
+      # does not have it, so this job installs the pinned archive directly.
+      - name: Install just
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "just.zip"
+          Invoke-WebRequest -Uri "https://github.com/casey/just/releases/download/$env:JUST_VERSION/just-$env:JUST_VERSION-x86_64-pc-windows-msvc.zip" -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 2
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:JUST_WINDOWS_SHA256) {
+              throw "just archive checksum mismatch: $hash"
+          }
+          $bin = Join-Path $env:RUNNER_TEMP "just-bin"
+          Expand-Archive -Path $zip -DestinationPath $bin -Force
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Install Neovim
         shell: pwsh
