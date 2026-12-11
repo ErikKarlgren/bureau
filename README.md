@@ -96,6 +96,13 @@ custom format:
 - [?] on wait
 ```
 
+Numbered list items are tasks too, and keep their numbers as written:
+```markdown
+- [ ] Pack
+  1. [ ] Passport
+  2. [ ] Tickets
+```
+
 Tasks can be put inside other tasks in a hierarchical fashion, like this:
 ```markdown
 - [.] Refactor billing system

@@ -293,7 +293,8 @@ as `#### Sub`, and so on. The section a bullet sits under is therefore visible
 in the report, which is what tells a note from a task reference.
 
 - Indentation is normalised to two spaces per level the same way `bureau tasks`
-  normalises it, and markers are preserved as written.
+  normalises it, and markers are preserved as written: `-`, and a numbered
+  task's own `1.` or `2)`.
 - The entry's `# <date>` title is dropped: the day heading already says it.
 - `## Worked on Dossiers` is dropped: it is the index the ordering comes from,
   and the `###` blocks carry the dossiers themselves.

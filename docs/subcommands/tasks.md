@@ -140,10 +140,11 @@ $ bureau tasks --all
 - Every printed task keeps **its own marker**, even when that marker does not
   match the section it is helping to explain: `- [o] Split auth.rs into more
   modules` appears under `BLOCKED` because it is the ancestor of a waiting
-  task, and still reads `[o]`.
+  task, and still reads `[o]`. A numbered task keeps its own number as well;
+  see [What counts as a task](#what-counts-as-a-task).
 - A non-task bullet prints only when a task below it is printed, as
-  `- <original text>` with no marker. That applies at any depth, including a
-  run of them:
+  `- <original text>` (or `1. <original text>`) with no task marker. That
+  applies at any depth, including a run of them:
   ```markdown
   - Random message
     - Some context
@@ -263,12 +264,13 @@ path:line:column: text
 - `path` is relative to the repository root and uses `/` on every platform,
   exactly as `bureau doctor` prints it.
 - `line` is the 1-based line the bullet was read from.
-- `column` is the **1-based byte column of the bullet's `-`**. It is counted in
-  bytes, like an editor's `%c`: a tab before the task counts as one byte, not as
-  the four display columns the nesting rule gives it. This is why a nested task
-  can say `:3:` while the listing prints it two spaces in.
+- `column` is the **1-based byte column of the bullet's list marker**: the `-`,
+  or the first digit of a numbered marker such as `1.`. It is counted in bytes,
+  like an editor's `%c`: a tab before the task counts as one byte, not as the
+  four display columns the nesting rule gives it. This is why a nested task can
+  say `:3:` while the listing prints it two spaces in.
 - `text` is the task as the listing prints it, at no indentation and with no
-  colour: `- [ ] …`, `- [o] …`, and so on. The marker is what says which
+  colour: `- [ ] …`, `1. [o] …`, and so on. The marker is what says which
   section the task belongs to.
 
 Only tasks that belong to a section are locations. The ancestors and note
@@ -370,18 +372,26 @@ text is exactly the text of a plain run.
 A task is a bullet whose text starts with a marker:
 
 ```
-^ [ \t]* "-" [ \t]* "[" <symbol> "]"
+^ [ \t]* ( "-" | <digits> ( "." | ")" ) ) [ \t]* "[" <symbol> "]"
 ```
 
-- Leading whitespace before the dash is allowed and ignored for this test.
-- Any run of spaces and tabs between the dash and the marker is accepted, so
-  `- [x]`, `-[x]`, `-  [x]` and `-\t[x]` are the same task. This is more
-  permissive than CommonMark on purpose: hand-written notes should not need to
-  match a strict renderer to be picked up.
+- Leading whitespace before the list marker is allowed and ignored for this
+  test.
+- A list marker is `-`, or a run of digits followed by `.` or `)`: `1. [ ]`,
+  `2) [ ]` and `10.[ ]` are all tasks.
+- Any run of spaces and tabs between the list marker and the task marker is
+  accepted, so `- [x]`, `-[x]`, `1. [x]` and `1.[x]` are the same task. This is
+  more permissive than CommonMark on purpose: hand-written notes should not
+  need to match a strict renderer to be picked up. Without whitespace, the text
+  after a numbered marker has to start with `[`, so `1.5 million` stays prose.
 - The marker has to start the bullet text. `- I should check [x] later` is
   prose, not a task.
-- A bare `-` with nothing after it is nothing at all, and is ignored like any
-  other non-bullet line.
+- A bare `-` or `1.` with nothing after it is nothing at all, and is ignored
+  like any other non-bullet line.
+
+A numbered task prints with the number it was written with. Filtering a section
+never renumbers the rest, so a listing that leaves `2.` out can show `1.` and
+`3.` side by side.
 
 | Symbol | State | Section |
 |---|---|---|

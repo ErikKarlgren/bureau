@@ -88,11 +88,11 @@ fn empty_tasks_and_bad_markers_are_warnings() {
 }
 
 #[test]
-fn non_dash_tasks_are_warnings() {
+fn star_and_plus_tasks_are_warnings() {
     let input = Input {
         dossiers: vec![note(
             "dossiers/a.md",
-            "## Worklog\n* [ ] star\n1. [x] ordered\n",
+            "## Worklog\n* [ ] star\n+ [x] plus\n",
         )],
         entries: Vec::new(),
     };
@@ -103,7 +103,43 @@ fn non_dash_tasks_are_warnings() {
     assert!(
         found
             .iter()
-            .all(|finding| finding.message.contains("does not start with '-'"))
+            .all(|finding| finding.message.contains("'*' or '+'"))
+    );
+}
+
+#[test]
+fn numbered_tasks_are_checked_like_dash_tasks() {
+    // A numbered task is real work, so doctor reports the same problems it
+    // reports for a dash task: an empty marker and an unrecognised symbol.
+    // It is not reported as a task on a bullet `bureau tasks` cannot read.
+    let input = Input {
+        dossiers: vec![note(
+            "dossiers/a.md",
+            "## Worklog\n1. [ ] \n2. [X] maybe\n3.[ ] tight\n",
+        )],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[]);
+
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        messages(&found)
+            .iter()
+            .any(|message| message.contains("empty task")),
+        "{found:?}"
+    );
+    assert!(
+        messages(&found)
+            .iter()
+            .any(|message| message.contains("not a recognised")),
+        "{found:?}"
+    );
+    assert!(
+        messages(&found)
+            .iter()
+            .all(|message| !message.contains("'*' or '+'")),
+        "{found:?}"
     );
 }
 

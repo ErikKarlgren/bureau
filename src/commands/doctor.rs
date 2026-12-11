@@ -302,7 +302,7 @@ mod tests {
         scratch
             .write(
                 "dossiers/1 - markers.md",
-                "## Worklog\n- [X] maybe\n* [ ] star\n1. [x] ordered\n",
+                "## Worklog\n- [X] maybe\n* [ ] star\n+ [x] plus\n",
             )
             .unwrap();
 
@@ -313,9 +313,26 @@ mod tests {
             "{output}"
         );
         assert!(
-            output.contains("Warning: task marker on a bullet"),
+            output.contains("Warning: task marker on a '*' or '+' bullet"),
             "{output}"
         );
+        assert!(!errors);
+    }
+
+    #[test]
+    fn numbered_tasks_are_real_tasks_to_doctor() {
+        let scratch = Scratch::new("doctor-numbered-tasks").unwrap();
+        scratch
+            .write(
+                "dossiers/1 - numbered.md",
+                "## Worklog\n1. [ ] numbered\n2.[x] done\n",
+            )
+            .unwrap();
+
+        let (output, errors) = run_plain(&scratch);
+
+        assert!(output.contains("No formatting issues found"), "{output}");
+        assert!(!output.contains("task marker on a bullet"), "{output}");
         assert!(!errors);
     }
 

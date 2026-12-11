@@ -1036,6 +1036,47 @@ dossiers/1234 - refactor auth.md:5:3: - [?] API: waiting on John"
     }
 
     #[test]
+    fn numbered_tasks_render_and_keep_their_numbers() {
+        let scratch = Scratch::new("tasks-numbered").unwrap();
+        scratch
+            .write(
+                "dossiers/1 - numbered.md",
+                "# 1 - numbered\n## Pending\n- [ ] task\n  1. [ ] task1\n  2. [ ] task2\n  3. [ ] task3\n",
+            )
+            .unwrap();
+
+        let out = run_in(scratch.path(), &args(false), Palette::OFF, no_picker).unwrap();
+
+        assert_eq!(
+            out,
+            "\
+=== ACTIONABLE ===
+# 1 - numbered
+- [ ] task
+  1. [ ] task1
+  2. [ ] task2
+  3. [ ] task3"
+        );
+
+        let quickfix = run_in(
+            scratch.path(),
+            &quickfix_args(false),
+            Palette::OFF,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(
+            quickfix,
+            "\
+dossiers/1 - numbered.md:3:1: - [ ] task
+dossiers/1 - numbered.md:4:3: 1. [ ] task1
+dossiers/1 - numbered.md:5:3: 2. [ ] task2
+dossiers/1 - numbered.md:6:3: 3. [ ] task3"
+        );
+    }
+
+    #[test]
     fn quickfix_leaves_out_ancestors_and_note_headings() {
         let scratch = Scratch::new("tasks-quickfix-context").unwrap();
         scratch

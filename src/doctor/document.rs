@@ -136,6 +136,8 @@ pub(super) struct Bullet {
     /// The 1-based byte column of the list marker.
     pub(super) column: usize,
     pub(super) marker: BulletMarker,
+    /// The list marker as written: `-`, `*`, `+`, `1.` or `12)`.
+    pub(super) prefix: String,
     pub(super) text: String,
 }
 
@@ -327,44 +329,32 @@ fn parse_bullet(line: &str, number: usize) -> Option<Bullet> {
     let (indent, rest) = split_indent(line);
     let column = indent.len().saturating_add(1);
 
-    let (marker, text) = if let Some(after) = rest.strip_prefix('-') {
+    let (marker, prefix, text) = if let Some(after) = rest.strip_prefix('-') {
         let starts_task = after.trim_start().starts_with('[');
         if !after.is_empty() && !after.starts_with(char::is_whitespace) && !starts_task {
             return None;
         }
-        (BulletMarker::Dash, after)
+        (BulletMarker::Dash, "-", after)
     } else if let Some(after) = rest.strip_prefix('*') {
         if !after.is_empty() && !after.starts_with(char::is_whitespace) {
             return None;
         }
-        (BulletMarker::Star, after)
+        (BulletMarker::Star, "*", after)
     } else if let Some(after) = rest.strip_prefix('+') {
         if !after.is_empty() && !after.starts_with(char::is_whitespace) {
             return None;
         }
-        (BulletMarker::Plus, after)
+        (BulletMarker::Plus, "+", after)
     } else {
-        let digits = rest.chars().take_while(char::is_ascii_digit).count();
-        if digits == 0 {
-            return None;
-        }
-
-        let after_digits = rest.get(digits..)?;
-        let after_marker = after_digits
-            .strip_prefix('.')
-            .or_else(|| after_digits.strip_prefix(')'))?;
-
-        if !after_marker.starts_with(char::is_whitespace) {
-            return None;
-        }
-
-        (BulletMarker::Ordered, after_marker)
+        let (prefix, after) = crate::tasks::ordered_marker(rest)?;
+        (BulletMarker::Ordered, prefix, after)
     };
 
     Some(Bullet {
         line: number,
         column,
         marker,
+        prefix: prefix.to_owned(),
         text: text.to_owned(),
     })
 }
