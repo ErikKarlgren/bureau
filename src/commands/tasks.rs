@@ -227,8 +227,8 @@ fn render_quickfix(
 
     for &section in scope.sections() {
         for note in entries.iter().chain(dossiers) {
+            let path = sources::relative_text(&note.path, root);
             for position in note.positions(section, scope) {
-                let path = sources::relative_text(&note.path, root);
                 let location = format!("{path}:{}:{}:", position.line, position.column);
                 lines.push(format!(
                     "{} {}",
