@@ -569,3 +569,87 @@ fn a_missing_final_newline_is_a_warning() {
         "{found:?}"
     );
 }
+
+#[test]
+fn a_hash_in_a_file_name_is_a_warning() {
+    let input = Input {
+        dossiers: vec![note("dossiers/a#b.md", "## Worklog\n")],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[]);
+
+    assert!(
+        found
+            .iter()
+            .any(|finding| finding.message.contains("start of a fragment")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_percent_in_a_file_name_is_a_warning() {
+    let input = Input {
+        dossiers: vec![note("dossiers/50%20off.md", "## Worklog\n")],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[]);
+
+    assert!(
+        found
+            .iter()
+            .any(|finding| finding.message.contains("percent escape")),
+        "{found:?}"
+    );
+}
+
+/// A dossier named `[1234] task`, and an entry linking it with `label`.
+fn a_dossier_named_with_brackets(label: &str) -> Input {
+    Input {
+        dossiers: vec![note(
+            "dossiers/[1234] task.md",
+            "# [1234] task\n\n## Worklog\n### [2026-09-20](<../entries/2026-09-20.md>)\n- did work\n",
+        )],
+        entries: vec![entry(
+            "entries/2026-09-20.md",
+            date(2026, 9, 20),
+            &format!("# 2026-09-20\n\n## Worked on Dossiers\n- {label}\n"),
+        )],
+    }
+}
+
+/// The two files [`a_dossier_named_with_brackets`] mentions, both present.
+fn a_dossier_named_with_brackets_files() -> Vec<(&'static str, bool)> {
+    vec![
+        ("dossiers/[1234] task.md", true),
+        ("entries/2026-09-20.md", true),
+    ]
+}
+
+#[test]
+fn an_unescaped_link_label_is_a_warning() {
+    let input = a_dossier_named_with_brackets("[[1234] task](<../dossiers/[1234] task.md>)");
+    let found = findings(&input, &a_dossier_named_with_brackets_files());
+
+    let warning = found
+        .iter()
+        .find(|finding| finding.message.contains("escape each syntax character"))
+        .unwrap();
+
+    assert_eq!(warning.line, 4);
+    assert_eq!(warning.severity, Severity::Warning);
+}
+
+#[test]
+fn an_escaped_link_label_is_not_a_warning() {
+    let input = a_dossier_named_with_brackets("[\\[1234\\] task](<../dossiers/[1234] task.md>)");
+    let found = findings(&input, &a_dossier_named_with_brackets_files());
+
+    assert!(
+        found
+            .iter()
+            .all(|finding| !finding.message.contains("escape each syntax character")),
+        "{found:?}"
+    );
+}

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 
-use super::document::{Heading, whole_link};
+use super::document::{Heading, Link, whole_link};
 use super::links::{dossier_link_name, entry_dossier_links, entry_links};
 use super::{
     Check, DATE_FORMAT, ENTRIES_DIR, Finding, LINKS_HEADING, Parsed, ParsedEntry, Severity,
@@ -205,6 +205,8 @@ pub(super) fn check_entry_links(
             continue;
         };
         for link in entry_dossier_links(&entry.note.document, section) {
+            check_link_label(entry, link, findings);
+
             let Some(name) = dossier_link_name(&link.target) else {
                 continue;
             };
@@ -232,6 +234,30 @@ pub(super) fn check_entry_links(
             }
         }
     }
+}
+
+/// Warn about a dossier link whose label markdown does not read as the name.
+///
+/// The label is the dossier's name, and `bureau worklog` escapes it so a name
+/// with syntax in it -- `[1234] task` -- stays one link showing the whole
+/// name. A link written before that, or by hand, can carry the bare name: it
+/// renders differently in some readers, and in the strictest it is not a link
+/// at all. Escaping the syntax characters is the fix, so the warning says so.
+fn check_link_label(entry: &ParsedEntry<'_>, link: &Link, findings: &mut Vec<Finding>) {
+    if !crate::worklog::label_needs_escape(&link.label) {
+        return;
+    }
+
+    findings.push(Finding::new(
+        entry.note.path,
+        link.line,
+        Severity::Warning,
+        Check::Link,
+        format!(
+            "link label '{}' contains markdown syntax; escape each syntax character with a backslash",
+            link.label
+        ),
+    ));
 }
 
 fn day_heading_date(heading: &Heading) -> Option<NaiveDate> {

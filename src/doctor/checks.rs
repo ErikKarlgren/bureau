@@ -36,6 +36,32 @@ fn check_name(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
             "file name is not portable to Windows",
         ));
     }
+
+    check_name_a_link_cannot_carry(note, name, findings);
+}
+
+/// Warn about the characters a link to the file would read as something else.
+///
+/// `#` starts a fragment and `%` starts a percent escape in the target half of
+/// a link, so `a#b.md` is read as `a` with a fragment: `bureau` writes links
+/// from the file name and reads one back up to its `#` or `?`, so a file named
+/// that way cannot be linked to at all. Renaming is the fix, and saying so is
+/// the only useful thing a check can do.
+fn check_name_a_link_cannot_carry(note: &Parsed<'_>, name: &str, findings: &mut Vec<Finding>) {
+    for (character, reads_as) in [
+        ('#', "a markdown link reads as the start of a fragment"),
+        ('%', "a link reader decodes as a percent escape"),
+    ] {
+        if name.contains(character) {
+            findings.push(Finding::new(
+                note.path,
+                1,
+                Severity::Warning,
+                Check::Name,
+                format!("file name contains '{character}', which {reads_as}; rename the file to link to it"),
+            ));
+        }
+    }
 }
 
 fn check_encoding(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
