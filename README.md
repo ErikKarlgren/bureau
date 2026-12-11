@@ -1,7 +1,7 @@
 # bureau
 [![CI Badge](https://github.com/ErikKarlgren/bureau/actions/workflows/ci.yml/badge.svg)](https://github.com/ErikKarlgren/bureau/actions/workflows/ci.yml)
 
-bureau keeps a traceable record of long investigations as plain Markdown in your git repository: one dossier per task or investigation, a daily entry, and a report that reconstructs any period from your notes and the commits.
+bureau keeps a traceable record of long-term work as plain Markdown in your git repository: one dossier per task or investigation, a daily entry, and a report that reconstructs any period from your notes and the commits.
 
 - **Tracing, not just notes:** bureau commits every file it writes. `bureau report` then prints a Markdown report of your work for the chosen time period.
 - **Your writing stays yours:** bureau creates the scaffolding, links files together and makes the git commits. It never writes your notes, because deciding what's important enough to write down is up to you.
