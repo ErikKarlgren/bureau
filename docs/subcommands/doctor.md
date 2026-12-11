@@ -102,6 +102,11 @@ explicit and dry-run by default; doctor is read-only today.
   (`CON`, `NUL`, `COM1`, …), or a name over 255 UTF-16 code units. This is the
   same `sanitise-file-name` rule set `bureau new` uses; `a..md` and names with
   repeated spaces are valid and are not flagged.
+- **A name a link cannot carry** (warning): the name contains `#`, or a `%`
+  followed by two hex digits. Everything from a `#` on is a fragment, and `%20`
+  is decoded as a space by whatever resolves the link, so a link to such a file
+  points somewhere else or nowhere. `bureau new` replaces both with `_` when it
+  names a file; an existing file has to be renamed before a link reaches it.
 - **Case-insensitive collision** (warning): two names in one directory that
   differ only by case cannot coexist on a case-insensitive filesystem.
 - **Encoding and line endings** (warning): a UTF-8 BOM, CRLF line endings, a
@@ -109,6 +114,23 @@ explicit and dry-run by default; doctor is read-only today.
   UTF-8 is an error.
 - **Unclosed fenced code block** (error): a backtick or tilde fence with no
   matching closing fence.
+
+### Links
+
+Links are checked in every note, dossiers and entries alike:
+
+- **Broken relative link** (warning): an inline link or image to a local file
+  that does not exist, is not a file, has a malformed target, or uses spaces
+  without `<...>`.
+- **Unescaped link label** (warning): a label with markdown syntax in it, on any
+  link, local or not. It can read differently -- or not as one link at all -- in
+  a stricter reader.
+  `[[1234] task](<../dossiers/[1234] task.md>)` is one link in CommonMark but two
+  in Neovim, and an unbalanced bracket, a backtick or a stray backslash breaks
+  it everywhere. `bureau worklog` escapes the label it writes
+  (`- [\[1234\] task](<…>)`); a label written before that, or by hand, is
+  reported so its syntax characters can be escaped. Emphasis in a label, such as
+  `[**bold**](<…>)`, is reported too: doctor cannot tell it from a name.
 
 ### Dossiers
 
@@ -124,9 +146,6 @@ explicit and dry-run by default; doctor is read-only today.
   `bureau report` now read only linked day headings. For a link whose label
   and target disagree, the user has to decide which date is the source of
   truth; doctor reports the mismatch rather than guessing.
-- **Broken relative link** (warning): an inline link or image to a local file
-  that does not exist, is not a file, has a malformed target, or uses spaces
-  without `<...>`.
 
 ### Entries
 
@@ -138,7 +157,6 @@ explicit and dry-run by default; doctor is read-only today.
   such as `2026-9-2.md` and `2026-09-02.md`. Only one can be used by the
   worklog/entry checks, so doctor reports the collision instead of silently
   choosing one.
-- **Broken relative link** (warning): as for dossiers.
 
 ### Tasks
 
@@ -186,9 +204,9 @@ warning instead of the first cross-link warning.
 | File | Contents |
 |---|---|
 | `src/doctor/mod.rs` | public finding/input types, `check`, ordering, and the submodule wiring |
-| `src/doctor/document.rs` | the line and column scanner: fences, headings, bullets, links and destinations |
+| `src/doctor/document.rs` | the line and column scanner: fences, headings, bullets, links, labels and destinations |
 | `src/doctor/checks.rs` | names, encoding, fences, tasks and case collisions |
-| `src/doctor/links.rs` | broken relative links and dossier-link targets |
+| `src/doctor/links.rs` | broken relative links, unescaped link labels and dossier-link targets |
 | `src/doctor/worklog.rs` | `## Worklog` shape and the dossier/entry cross-links |
 | `src/doctor/tests.rs` | pure check tests |
 | `src/commands/doctor.rs` | root, file discovery, reading, rendering and exit code |

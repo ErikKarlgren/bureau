@@ -152,6 +152,8 @@ pub(super) enum BulletMarker {
 #[derive(Debug, Clone)]
 pub(super) struct Link {
     pub(super) line: usize,
+    /// The label text between the brackets.
+    pub(super) label: String,
     /// The 1-based byte column of the link's opening `[`.
     pub(super) column: usize,
     pub(super) target: String,
@@ -223,20 +225,28 @@ fn parse_links(line: &str) -> Vec<Link> {
     let mut links = Vec::new();
     let mut search = 0usize;
 
-    while let Some(found) = line.get(search..).and_then(|rest| rest.find("](")) {
-        let close = search.saturating_add(found);
-        let Some(open) = line.get(..close).and_then(|before| before.rfind('[')) else {
-            search = close.saturating_add(2);
-            continue;
-        };
+    while let Some((open, close)) = label_bounds(line, search) {
+        let after = close.saturating_add(1);
 
-        let after = close.saturating_add(2);
-        let rest = line.get(after..).unwrap_or("");
+        // A label is only a link when `(` follows it. `[x]` is a task marker
+        // far more often than it is a link, and the line can still hold one
+        // after a marker that turned out not to be one.
+        if !line.get(after..).is_some_and(|rest| rest.starts_with('(')) {
+            search = open.saturating_add(1);
+            continue;
+        }
+
+        let label = line
+            .get(open.saturating_add(1)..close)
+            .unwrap_or("")
+            .to_owned();
+        let rest = line.get(after.saturating_add(1)..).unwrap_or("");
         let (target, consumed, angle, malformed) = parse_destination(rest);
-        let end = after.saturating_add(consumed);
+        let end = after.saturating_add(consumed).saturating_add(1);
 
         links.push(Link {
             line: 0,
+            label,
             column: open.saturating_add(1),
             target,
             angle,
@@ -247,6 +257,69 @@ fn parse_links(line: &str) -> Vec<Link> {
     }
 
     links
+}
+
+/// The label of the first bracket pair at or after `from`, as its offsets.
+///
+/// An escaped `[` is text and does not open a label; brackets nest, so the
+/// `]` that closes the label is found by counting rather than by taking the
+/// next one. `[[1234] task](<…>)` has one label spanning both pairs.
+fn label_bounds(line: &str, from: usize) -> Option<(usize, usize)> {
+    let mut search = from;
+
+    while let Some(found) = line.get(search..).and_then(|rest| rest.find('[')) {
+        let open = search.saturating_add(found);
+
+        if !escaped(line, open)
+            && let Some(close) = closing_bracket(line, open)
+        {
+            return Some((open, close));
+        }
+
+        search = open.saturating_add(1);
+    }
+
+    None
+}
+
+/// The offset of the `]` that closes the bracket opened at `open`.
+fn closing_bracket(line: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut escaped = false;
+
+    for (offset, character) in line.get(open..)?.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+
+        match character {
+            '\\' => escaped = true,
+            '[' => depth = depth.saturating_add(1),
+            ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(open.saturating_add(offset));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    None
+}
+
+/// Whether the character at `index` follows an odd number of backslashes.
+fn escaped(line: &str, index: usize) -> bool {
+    let backslashes = line.get(..index).map_or(0, |before| {
+        before
+            .chars()
+            .rev()
+            .take_while(|character| *character == '\\')
+            .count()
+    });
+
+    !backslashes.is_multiple_of(2)
 }
 
 /// Parse a bullet, outside a fenced block.

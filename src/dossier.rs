@@ -79,11 +79,58 @@ pub fn is_portable_filename(name: &str) -> bool {
 }
 
 /// The file name to store a dossier under, `unnamed.md` if nothing is left.
+///
+/// A name can carry characters a link would read as something other than the
+/// file: a `#` starts a fragment, and a `%` before two hex digits is decoded as
+/// an escape, so `a#b.md` and `50%20off.md` are not paths any link can point
+/// at. Both are handed to the sanitiser as the punctuation it shares that rule
+/// with -- a `?` ends the path in a URL too -- so they are replaced and
+/// collapsed like one. A `%` that is not a real escape is left alone, since no
+/// reader decodes it.
 #[must_use]
 pub fn name_to_filename(name: &str) -> String {
-    let mut filename = sanitise_with_options(name, &OPTIONS);
+    let mut filename = sanitise_with_options(&link_markers_as_query(name), &OPTIONS);
     filename.push_str(EXTENSION);
     filename
+}
+
+/// Whether `name` has a `%` that a link reader decodes as an escape.
+///
+/// `%` is the escape marker of a URL path, so a link to `50%20off.md` asks for
+/// `50 off.md`. A `%` that is not followed by two hex digits is left alone by
+/// every decoder, which is why `100%.md` is a fine name.
+#[must_use]
+pub fn has_percent_escape(name: &str) -> bool {
+    name.char_indices()
+        .any(|(index, character)| character == '%' && starts_escape(name, index))
+}
+
+/// `name` with the characters a link cannot carry written as a `?`, the one the
+/// sanitiser already replaces and collapses.
+fn link_markers_as_query(name: &str) -> String {
+    let mut prepared = String::with_capacity(name.len());
+
+    for (index, character) in name.char_indices() {
+        let replaced = match character {
+            '#' => true,
+            '%' => starts_escape(name, index),
+            _ => false,
+        };
+        prepared.push(if replaced { '?' } else { character });
+    }
+
+    prepared
+}
+
+/// Whether the `%` at `index` starts a two-digit hex escape.
+fn starts_escape(name: &str, index: usize) -> bool {
+    let Some(rest) = name.get(index.saturating_add(1)..) else {
+        return false;
+    };
+    let mut digits = rest.chars();
+
+    digits.next().is_some_and(|digit| digit.is_ascii_hexdigit())
+        && digits.next().is_some_and(|digit| digit.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
@@ -116,6 +163,45 @@ mod tests {
     #[test]
     fn falls_back_to_unnamed() {
         assert_eq!(name_to_filename("..."), "unnamed.md");
+    }
+
+    #[test]
+    fn treats_a_fragment_marker_like_a_query_marker() {
+        // `a#b.md` could not be the target of a link: `#b.md` is a fragment,
+        // not a file name. A `?` already has that problem and a rule for it.
+        assert_eq!(name_to_filename("1234 #refactor"), "1234 _refactor.md");
+        assert_eq!(name_to_filename("a##b"), "a_b.md");
+        assert_eq!(
+            name_to_filename("Q3 review #7"),
+            name_to_filename("Q3 review ?7")
+        );
+    }
+
+    #[test]
+    fn replaces_a_percent_escape() {
+        // `50%20off.md` is `50 off.md` to anything that resolves a link, so the
+        // `%` goes the way of the other characters a path cannot carry.
+        assert_eq!(name_to_filename("50%20off"), "50_20off.md");
+        assert_eq!(name_to_filename("a%2Fb"), "a_2Fb.md");
+        assert_eq!(name_to_filename("100%"), "100%.md");
+        assert_eq!(name_to_filename("a%zzb"), "a%zzb.md");
+        assert_eq!(name_to_filename("a%4"), "a%4.md");
+    }
+
+    #[test]
+    fn finds_only_the_percent_that_starts_an_escape() {
+        for name in ["50%20off", "a%2Fb", "a%ffb", "%00"] {
+            assert!(has_percent_escape(name), "{name:?}");
+        }
+
+        for name in ["100%", "a%zzb", "a%4", "50 %off", "plain"] {
+            assert!(!has_percent_escape(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn keeps_brackets_in_a_name() {
+        assert_eq!(name_to_filename("[1234] task"), "[1234] task.md");
     }
 
     #[test]

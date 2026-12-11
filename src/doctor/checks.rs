@@ -36,6 +36,38 @@ fn check_name(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
             "file name is not portable to Windows",
         ));
     }
+
+    check_name_a_link_cannot_carry(note, name, findings);
+}
+
+/// Warn about the characters a link to the file would read as something else.
+///
+/// `#` starts a fragment, and `%` starts a percent escape once two hex digits
+/// follow it, so `a#b.md` is read as `a` with a fragment and `50%20off.md` as
+/// `50 off.md`. `bureau` writes links from the file name and reads one back up
+/// to its `#` or `?`, so a file named that way cannot be linked to at all, or
+/// only by the readers that happen not to decode it. Renaming is the fix, and
+/// saying so is the only useful thing a check can do.
+fn check_name_a_link_cannot_carry(note: &Parsed<'_>, name: &str, findings: &mut Vec<Finding>) {
+    if name.contains('#') {
+        findings.push(Finding::new(
+            note.path,
+            1,
+            Severity::Warning,
+            Check::Name,
+            "file name contains '#', which a markdown link reads as the start of a fragment; rename the file to link to it",
+        ));
+    }
+
+    if crate::dossier::has_percent_escape(name) {
+        findings.push(Finding::new(
+            note.path,
+            1,
+            Severity::Warning,
+            Check::Name,
+            "file name contains '%', which a link reader decodes as a percent escape; rename the file to link to it",
+        ));
+    }
 }
 
 fn check_encoding(note: &Parsed<'_>, findings: &mut Vec<Finding>) {

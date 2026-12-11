@@ -125,10 +125,15 @@ pub fn append_message(
 ///
 /// Returns `None` when the entry already links to that dossier. An entry
 /// without the section gets one at the end of the file.
+///
+/// The label is the dossier's name, which is user text: it goes through
+/// [`escape_label`], so a name with markdown syntax in it -- `[1234] task` is
+/// the common one -- is still one link, showing exactly the name, in every
+/// reader.
 #[must_use]
 pub fn add_link(content: &str, label: &str, target: &str) -> Option<String> {
     let lines = to_lines(content);
-    let link = format!("- [{label}](<{target}>)\n");
+    let link = format!("- [{}](<{target}>)\n", escape_label(label));
 
     let Some((heading, end)) = section(&lines, LINKS_HEADING) else {
         let mut block = Vec::new();
@@ -154,6 +159,69 @@ pub fn add_link(content: &str, label: &str, target: &str) -> Option<String> {
         after_last_bullet(&lines, start, end),
         &[link],
     ))
+}
+
+/// The characters a markdown link label reads as syntax rather than as text.
+///
+/// `[` and `]` decide where the label ends, a backslash escapes whatever
+/// follows it, and the rest open code or emphasis, or are read as HTML and
+/// entities. Escaping them is the whole rule: everything else -- spaces,
+/// punctuation, letters, any script -- is already just text.
+const LABEL_SYNTAX: &[char] = &['\\', '`', '*', '_', '~', '[', ']', '<', '>', '&'];
+
+/// Whether `character` has to be escaped to show up as itself in a label.
+fn is_label_syntax(character: char) -> bool {
+    LABEL_SYNTAX.contains(&character)
+}
+
+/// `label` with every character markdown would read as syntax escaped.
+///
+/// A dossier name is user text, and not every name is a safe label as it
+/// stands: balanced brackets are legal `CommonMark` but not every editor
+/// agrees, an unbalanced one ends the label early everywhere, a backtick opens
+/// code, and a backslash escapes the character after it. A backslash in front
+/// of each syntax character keeps the rendered label exactly the name.
+#[must_use]
+pub fn escape_label(label: &str) -> String {
+    let mut escaped = String::with_capacity(label.len());
+
+    for character in label.chars() {
+        if is_label_syntax(character) {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+
+    escaped
+}
+
+/// Whether `label` has a character markdown would read as syntax.
+///
+/// This is the test `bureau doctor` puts to the labels already on disk: one
+/// [`escape_label`] wrote passes, and one with bare syntax in it is left alone,
+/// so it can read differently -- or not as a link at all -- in a stricter
+/// reader. A backslash that is not followed by a syntax character counts as
+/// bare too: it either disappears with the character it escapes, or stays as a
+/// backslash the label was not written with.
+#[must_use]
+pub fn label_needs_escape(label: &str) -> bool {
+    let mut characters = label.chars();
+
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            if is_label_syntax(character) {
+                return true;
+            }
+            continue;
+        }
+
+        match characters.next() {
+            Some(next) if is_label_syntax(next) => {}
+            Some(_) | None => return true,
+        }
+    }
+
+    false
 }
 
 /// An entry's text with its `## Worked on Dossiers` section removed.
@@ -633,6 +701,62 @@ Words.
             add_link(content, "a", "../dossiers/a.md").unwrap(),
             expected
         );
+    }
+
+    #[test]
+    fn a_label_with_markdown_syntax_is_escaped() {
+        let content = "## Worked on Dossiers\n";
+        let expected = "## Worked on Dossiers\n- [\\[1234\\] task](<../dossiers/[1234] task.md>)\n";
+
+        assert_eq!(
+            add_link(content, "[1234] task", "../dossiers/[1234] task.md").unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn every_syntax_character_in_a_label_is_escaped() {
+        let name = "a\\b`c*d_e~f[g]h<i>j&k";
+        let escaped = "a\\\\b\\`c\\*d\\_e\\~f\\[g\\]h\\<i\\>j\\&k";
+
+        assert_eq!(escape_label(name), escaped);
+        assert!(!label_needs_escape(escaped), "{escaped}");
+    }
+
+    #[test]
+    fn a_plain_name_is_a_plain_label() {
+        for name in [
+            "1234 - refactor radius auth",
+            "Förstudie",
+            "v10.1.23",
+            "a b",
+            "0007 - something else",
+        ] {
+            assert_eq!(escape_label(name), name);
+            assert!(!label_needs_escape(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn bare_syntax_in_a_label_needs_escaping() {
+        for label in [
+            "[1234] task",
+            "1234] task",
+            "1234[ task",
+            "a`b",
+            "a*b",
+            "a_b",
+            "a~b",
+            "a<b",
+            "a>b",
+            "a&b",
+            // A backslash before something it does not escape either loses
+            // itself or stays as a backslash the name did not have.
+            "a\\.b",
+            "a\\",
+        ] {
+            assert!(label_needs_escape(label), "{label:?}");
+        }
     }
 
     #[test]

@@ -531,12 +531,17 @@ impl Tree {
     /// Whether `node` prints in `section`: either it belongs there, or it is
     /// an ancestor of something that does.
     ///
-    /// A closed task is the context for unfinished work under it -- the
-    /// `- [x] Create tests` whose last subtask is still open -- and nothing
-    /// else. It is not the context for a closed task, so a closed subtree with
-    /// no open work in it is left out rather than listed under another
-    /// heading, and it is not the context for a section that walks through
-    /// closed tasks only, which is `FINISHED` itself.
+    /// A closed task is the context for work that `section` prints under it --
+    /// the `- [x] Create tests` whose last subtask is still open -- and for
+    /// nothing else. It is not the context for a closed task, so a closed
+    /// subtree with no open work in it is left out rather than listed under
+    /// another heading, and it is not the context for a section that walks
+    /// through closed tasks only, which is `FINISHED` itself.
+    ///
+    /// What counts as "work the section prints" is the section's own predicate
+    /// and not merely an open marker: a wait under a closed task belongs in
+    /// `BLOCKED`, not in `ACTIONABLE`, and open work under one belongs in
+    /// `ACTIONABLE`, not in `BLOCKED`.
     fn leads_to_a_match(&self, node: usize, section: Section, scope: Scope) -> bool {
         if section.matches(self, node, scope) {
             return true;
@@ -548,18 +553,8 @@ impl Tree {
             return false;
         }
 
-        if self.is_finished(node) {
-            if section == Section::Finished {
-                return false;
-            }
-
-            let Some(current) = self.nodes.get(node) else {
-                return false;
-            };
-
-            return current.children.iter().any(|child| {
-                self.is_open(*child) || self.leads_to_a_match(*child, section, scope)
-            });
+        if self.is_finished(node) && section == Section::Finished {
+            return false;
         }
 
         let Some(current) = self.nodes.get(node) else {
@@ -1451,6 +1446,47 @@ just prose
         ]);
 
         assert_eq!(rendered(content, Section::Actionable), expected);
+    }
+
+    #[test]
+    fn a_closed_task_with_only_a_wait_under_it_is_not_actionable() {
+        // The wait belongs in `BLOCKED`, with the closed task above it as its
+        // chain. It does not make the closed task work that can be picked up.
+        let content = "\
+- [o] Split auth.rs
+  - [x] Data structures
+    - [?] API: waiting
+  - [ ] Logic
+";
+        let expected = lines(&["- [o] Split auth.rs", "  - [ ] Logic"]);
+
+        assert_eq!(rendered(content, Section::Actionable), expected);
+        assert_eq!(
+            rendered(content, Section::Blocked),
+            lines(&[
+                "- [o] Split auth.rs",
+                "  - [x] Data structures",
+                "    - [?] API: waiting",
+            ])
+        );
+    }
+
+    #[test]
+    fn a_closed_task_with_open_work_under_it_is_not_blocked() {
+        // The open work under the closed task is actionable; nothing under it
+        // is blocked, so `BLOCKED` has no reason to name it or its chain.
+        let content = "- [?] Waiting on John\n- [x] Try the mock server\n  - [ ] Check again\n";
+
+        for scope in [Scope::Actions, Scope::All] {
+            assert_eq!(
+                rendered_with(content, Section::Blocked, scope),
+                lines(&["- [?] Waiting on John"])
+            );
+        }
+        assert_eq!(
+            rendered(content, Section::Actionable),
+            lines(&["- [x] Try the mock server", "  - [ ] Check again"])
+        );
     }
 
     #[test]
