@@ -79,9 +79,15 @@ pub fn is_portable_filename(name: &str) -> bool {
 }
 
 /// The file name to store a dossier under, `unnamed.md` if nothing is left.
+///
+/// A `#` cannot be in that name: in a markdown link it starts a fragment, so
+/// `a#b.md` would be a link to `a` and nothing could point at the file. It is
+/// handed to the sanitiser as the punctuation it shares that rule with -- a
+/// `?` ends the path in a URL too -- so it is replaced and collapsed like one.
 #[must_use]
 pub fn name_to_filename(name: &str) -> String {
-    let mut filename = sanitise_with_options(name, &OPTIONS);
+    let name = name.replace('#', "?");
+    let mut filename = sanitise_with_options(&name, &OPTIONS);
     filename.push_str(EXTENSION);
     filename
 }
@@ -116,6 +122,23 @@ mod tests {
     #[test]
     fn falls_back_to_unnamed() {
         assert_eq!(name_to_filename("..."), "unnamed.md");
+    }
+
+    #[test]
+    fn treats_a_fragment_marker_like_a_query_marker() {
+        // `a#b.md` could not be the target of a link: `#b.md` is a fragment,
+        // not a file name. A `?` already has that problem and a rule for it.
+        assert_eq!(name_to_filename("1234 #refactor"), "1234 _refactor.md");
+        assert_eq!(name_to_filename("a##b"), "a_b.md");
+        assert_eq!(
+            name_to_filename("Q3 review #7"),
+            name_to_filename("Q3 review ?7")
+        );
+    }
+
+    #[test]
+    fn keeps_brackets_in_a_name() {
+        assert_eq!(name_to_filename("[1234] task"), "[1234] task.md");
     }
 
     #[test]
