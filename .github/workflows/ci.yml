@@ -17,6 +17,13 @@ env:
   STYLUA_VERSION: "2.6.0"
   ACTIONLINT_VERSION: "1.7.12"
   NVIM_VERSION: "0.12.6"
+  # SHA-256 of the exact release archives above; keep these in step with the
+  # versions. The actionlint hash is also published as
+  # actionlint_${ACTIONLINT_VERSION}_checksums.txt.
+  STYLUA_SHA256: "a485f72bbfa22e4642e77a84b5edc2611a5cab7477b34e2e709dd8f78e919895"
+  ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+  NVIM_LINUX_SHA256: "474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87"
+  NVIM_WINDOWS_SHA256: "4e12b7103b601ffc8f25954b4da100f339faa73dccb69a5b135e897fa3d893ed"
 
 jobs:
   ubuntu:
@@ -28,6 +35,12 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only save from main, so a pull request cannot poison the cache.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The pinned action commit also pins the versions of the tools it installs.
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: just,typos,zizmor
@@ -39,11 +52,13 @@ jobs:
           set -euo pipefail
           bin="$RUNNER_TEMP/bin"
           mkdir -p "$bin"
-          curl -fsSLo "$RUNNER_TEMP/stylua.zip" \
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/stylua.zip" \
             "https://github.com/JohnnyMorganz/StyLua/releases/download/v${STYLUA_VERSION}/stylua-linux-x86_64.zip"
+          printf '%s  %s\n' "$STYLUA_SHA256" "$RUNNER_TEMP/stylua.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/stylua.zip" -d "$bin"
-          curl -fsSLo "$RUNNER_TEMP/actionlint.tar.gz" \
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/actionlint.tar.gz" \
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$bin" actionlint
           echo "$bin" >> "$GITHUB_PATH"
 
@@ -54,8 +69,9 @@ jobs:
       - name: Install Neovim
         run: |
           set -euo pipefail
-          curl -fsSLo "$RUNNER_TEMP/nvim.tar.gz" \
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/nvim.tar.gz" \
             "https://github.com/neovim/neovim/releases/download/v${NVIM_VERSION}/nvim-linux-x86_64.tar.gz"
+          printf '%s  %s\n' "$NVIM_LINUX_SHA256" "$RUNNER_TEMP/nvim.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/nvim.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
 
@@ -76,6 +92,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only save from main, so a pull request cannot poison the cache.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: just
@@ -86,7 +107,11 @@ jobs:
           $ErrorActionPreference = "Stop"
           $ProgressPreference = "SilentlyContinue"
           $zip = Join-Path $env:RUNNER_TEMP "nvim.zip"
-          Invoke-WebRequest -Uri "https://github.com/neovim/neovim/releases/download/v$env:NVIM_VERSION/nvim-win64.zip" -OutFile $zip
+          Invoke-WebRequest -Uri "https://github.com/neovim/neovim/releases/download/v$env:NVIM_VERSION/nvim-win64.zip" -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 2
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:NVIM_WINDOWS_SHA256) {
+              throw "Neovim archive checksum mismatch: $hash"
+          }
           Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP -Force
           (Join-Path $env:RUNNER_TEMP "nvim-win64\bin") | Out-File -FilePath $env:GITHUB_PATH -Append
 
