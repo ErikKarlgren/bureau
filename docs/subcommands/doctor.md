@@ -36,38 +36,49 @@ dossier from action but not from the record.
 ## Output
 
 ```text
-dossiers/43 fweaaw iuferigber.md:18: Warning: empty task; bureau tasks lists it as '- [ ]'
-dossiers/wwafwfwefwe.md:16: Warning: empty task; bureau tasks lists it as '- [ ]'
-entries/2026-09-19.md:1: Warning: missing '## Worked on Dossiers' section; 'bureau worklog' will create it the next time it links a dossier, or you can add it yourself
+dossiers/43 fweaaw iuferigber.md:18:1: Warning: empty task; bureau tasks lists it as '- [ ]'
+dossiers/wwafwfwefwe.md:16:1: Warning: empty task; bureau tasks lists it as '- [ ]'
+entries/2026-09-19.md:1:1: Warning: missing '## Worked on Dossiers' section; 'bureau worklog' will create it the next time it links a dossier, or you can add it yourself
 3 warnings
 ```
 
 Each finding is one line:
 
 ```text
-path:line: Severity: message
+path:line:column: Severity: message
 ```
 
 - `path` is relative to the repository root and uses `/` on every platform.
 - `line` is the line that should change, or `1` for a whole-file finding and a
   missing section. Line `1` is the portable choice: Vim, Emacs compilation
   mode and editor problem matchers all expect a positive line number, and
-  omitting it breaks the common `%f:%l:%m` quickfix patterns.
+  omitting it breaks the common `%f:%l:%c:%m` quickfix patterns.
+- `column` is the 1-based byte column of the thing the finding is about:
+  - the list marker for a task finding (`-`, `*`, `+`, or an ordered marker's
+    first digit);
+  - the opening `[` for a link finding;
+  - the first fence character for an unclosed fenced code block;
+  - the first `#` for a heading finding.
+
+  It is counted in **bytes**, like an editor's `%c`, so a tab before the token
+  counts as one byte rather than as the tab stop it displays as. Findings about
+  a whole line or a whole file use column `1`, exactly as they use line `1`,
+  because a positive column is what `%f:%l:%c:%m` expects.
 - `Severity` is `Warning` or `Error`. Uppercase is used because it matches the
   existing command output and because Vim's `%t` captures the first letter;
   Vim itself treats `W`/`w` and `E`/`e` the same, but uppercase is the safest
   conventional form.
-- Findings are sorted by path, then line, then a fixed check order, so a run is
-  deterministic.
+- Findings are sorted by path, then line, then column, then a fixed check
+  order, so a run is deterministic.
 - The last line is a summary: `3 warnings`, `1 error, 2 warnings`,
   `No formatting issues found`.
 
-On a terminal, `path:line:` is cyan (the existing path colour), `Warning: …` is
-bold yellow and `Error: …` is bold red. Colour is only an aid: when stdout is
-not a terminal, and when `NO_COLOR` is set to anything non-empty or `TERM=dumb`,
-the output is plain text with no escapes. Findings go to **stdout**, because
-they are the command's output; only a failure to run doctor at all goes to
-stderr.
+On a terminal, `path:line:column:` is cyan (the existing path colour),
+`Warning: …` is bold yellow and `Error: …` is bold red. Colour is only an aid:
+when stdout is not a terminal, and when `NO_COLOR` is set to anything non-empty
+or `TERM=dumb`, the output is plain text with no escapes. Findings go to
+**stdout**, because they are the command's output; only a failure to run doctor
+at all goes to stderr.
 
 ## Exit code
 
@@ -170,7 +181,7 @@ warning instead of the first cross-link warning.
 | File | Contents |
 |---|---|
 | `src/doctor/mod.rs` | public finding/input types, `check`, ordering, and the submodule wiring |
-| `src/doctor/document.rs` | the line scanner: fences, headings, bullets, links and destinations |
+| `src/doctor/document.rs` | the line and column scanner: fences, headings, bullets, links and destinations |
 | `src/doctor/checks.rs` | names, encoding, fences, tasks and case collisions |
 | `src/doctor/links.rs` | broken relative links and dossier-link targets |
 | `src/doctor/worklog.rs` | `## Worklog` shape and the dossier/entry cross-links |
@@ -183,9 +194,13 @@ notes use and the subset the commands understand.
 ## Tests
 
 - `src/doctor/tests.rs`: each check has a positive and a negative case, plus
-  scanner cases for fences, headings, bullets, links and line endings.
+  scanner cases for fences, headings, bullets, links and line endings; the
+  column each kind of finding points at (a task's list marker, a link's `[`, a
+  fence's first character, a heading's `#`, and column 1 for a whole file); and
+  the path/line/column/check ordering.
 - `src/commands/doctor.rs`: the command against a scratch repository, including
-  colours, summary, exit code, unreadable files and sealed dossiers.
+  colours, the `path:line:column:` location, summary, exit code, unreadable
+  files and sealed dossiers.
 - `src/cli.rs`: `bureau doctor` takes no arguments.
 - `src/worklog.rs` and `src/commands/report.rs`: bare `### date` headings are no
   longer read by `worklog` or `report`.

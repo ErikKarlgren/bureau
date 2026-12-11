@@ -20,6 +20,7 @@ bureau new entry
 bureau worklog refactor
 bureau tasks
 bureau tasks --all
+bureau tasks --quickfix
 bureau report
 bureau report --from "a week ago"
 bureau doctor
@@ -144,9 +145,10 @@ from history. The exact rules live in
 non-portable file names, a missing or malformed `## Worklog`, worklog day
 headings that do not link to their entry, empty tasks, task markers
 `bureau tasks` cannot see, line endings, and dossier/entry links that disagree.
-It is read-only, prints one `path:line: Severity: message` finding per line on
-stdout, and exits 1 only when it finds an error. Warnings do not fail the run.
-The exact rules live in [`docs/subcommands/doctor.md`](docs/subcommands/doctor.md).
+It is read-only, prints one `path:line:column: Severity: message` finding per
+line on stdout, and exits 1 only when it finds an error. Warnings do not fail
+the run. The exact rules live in
+[`docs/subcommands/doctor.md`](docs/subcommands/doctor.md).
 
 ## License
 MIT. See [LICENSE](LICENSE).

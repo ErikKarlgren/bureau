@@ -13,7 +13,7 @@ and never commits.
 ## Usage
 
 ```bash
-bureau tasks [--filter [<pattern>]] [--menu] [--all]
+bureau tasks [--filter [<pattern>]] [--menu] [--all] [--quickfix]
 ```
 
 | Argument | Meaning |
@@ -21,6 +21,7 @@ bureau tasks [--filter [<pattern>]] [--menu] [--all]
 | `--filter [<pattern>]` | With no pattern: the most recently modified dossier. With a pattern: the dossier whose name contains it (case-insensitive). If several match, the same picker `worklog` uses opens. Entries are never included in a filtered run. The pattern is a separate argument, as in `--filter auth`; `--filter` on its own takes the newest dossier. |
 | `--menu` | Open that picker over every dossier instead of filtering. Cannot be combined with `--filter`: the two are mutually exclusive, and the parser rejects them together. |
 | `--all` | Widen the listing to the work there is nothing to do about: the `FINISHED` section, for dossiers only, and the tasks a `[?]` is holding up, in `BLOCKED`. |
+| `--quickfix` | Print one `path:line:column: text` location per task instead of the tree, for an editor's quickfix list. Selection and `--all` keep their usual meaning. |
 
 No arguments: every source, `ACTIONABLE` and `BLOCKED` only, with `BLOCKED`
 holding the `[?]` tasks on their own.
@@ -224,7 +225,7 @@ distinguish where the work lives.
 
 ### Empty state
 
-When every printed section would be empty, the whole run prints exactly:
+When every printed section would be empty, the tree view prints exactly:
 
 ```
 No actionable tasks
@@ -236,6 +237,71 @@ repository whose dossiers only hold finished tasks. With `--all` the
 anything unfinished and no entry has anything at all — an entry holding nothing
 but finished tasks prints this line, because those tasks are not shown
 anywhere either.
+
+`--quickfix` has no empty message: it prints nothing on stdout and exits 0, so
+a pipe never carries a line that is not a location.
+
+### Quickfix output
+
+`--quickfix` turns the same selection and the same section predicates into one
+location per task:
+
+```text
+$ bureau tasks --quickfix
+entries/2026-09-20.md:3:1: - [ ] start the migration
+dossiers/1234 - refactor authentication.md:12:1: - [o] Split auth.rs into more modules
+dossiers/1234 - refactor authentication.md:20:3: - [ ] "Evil" path: malformed data, etc
+dossiers/1234 - refactor authentication.md:9:3: - [?] API: waiting to talk with John about this
+```
+
+Each line is:
+
+```text
+path:line:column: text
+```
+
+- `path` is relative to the repository root and uses `/` on every platform,
+  exactly as `bureau doctor` prints it.
+- `line` is the 1-based line the bullet was read from.
+- `column` is the **1-based byte column of the bullet's `-`**. It is counted in
+  bytes, like an editor's `%c`: a tab before the task counts as one byte, not as
+  the four display columns the nesting rule gives it. This is why a nested task
+  can say `:3:` while the listing prints it two spaces in.
+- `text` is the task as the listing prints it, at no indentation and with no
+  colour: `- [ ] …`, `- [o] …`, and so on. The marker is what says which
+  section the task belongs to.
+
+Only tasks that belong to a section are locations. The ancestors and note
+headings that give the tree its shape are context, so they are left out; a
+finished parent that is only the way to an open child is left out too. The
+path rules are the listing's as well: a closed subtree under a closed task with
+open work below it is not walked into, so it is not a set of locations either.
+Entries still have no `FINISHED` tasks, with or without `--all`.
+
+The order is the listing's order with the chrome removed: sections print in
+`ACTIONABLE`, `BLOCKED`, `FINISHED` order; within a section the sources keep
+their usual order (entries oldest first, then dossiers most recently modified
+first); within a source the tasks are in document order. The sections do not
+print their `=== … ===` rules or the `# <source>` headings, because those are
+not locations.
+
+`--filter` and `--menu` select a dossier exactly as they do for the tree, so a
+filtered quickfix run contains only that dossier's locations. An unreadable note
+is still a warning on stderr and does not stop the others.
+
+The location is cyan on a terminal and plain in a pipe, like doctor's
+`path:line:column:`; the task text is never painted. `NO_COLOR` and `TERM=dumb`
+turn the colour off as usual.
+
+For Vim or Neovim, from the repository root:
+
+```vim
+:cexpr system('bureau tasks --quickfix')
+```
+
+The lines fit an `errorformat` with `%f:%l:%c:%m` (Vim's default pattern set
+already contains compiler-style patterns; if yours does not, add it). Running
+from the repository root is what makes the relative paths resolve.
 
 ## Colour
 
@@ -256,6 +322,8 @@ emphasis, and prints byte for byte what it printed before colour existed.
 | `## <heading>` and deeper, from the note | plain |
 | every other task line | dim |
 | a bullet with no marker | dim |
+| `path:line:column:` in `--quickfix` | cyan |
+| the task text after that location | plain |
 | `No actionable tasks` | plain |
 
 **Only the source heading is bold.** The `# <heading>` line is generated by the
@@ -587,9 +655,9 @@ notes.
 
 | File | Change |
 |---|---|
-| `src/tasks.rs` (new) | markers, indentation, the tree, headings, the predicates, the renderer. Pure functions over `&str`, in the style of `src/worklog.rs` |
+| `src/tasks.rs` (new) | markers, indentation, the tree, headings, the predicates, the renderer, and the line and byte column each node was read from. Pure functions over `&str`, in the style of `src/worklog.rs` |
 | `src/heading.rs` (new) | ATX heading parsing, shared with `bureau report` |
-| `src/commands/tasks.rs` (new) | root, file discovery, reading, selection, printing. The `run` / `run_in` split from `src/commands/worklog.rs` |
+| `src/commands/tasks.rs` (new) | root, file discovery, reading, selection, the tree and quickfix renderers, printing. The `run` / `run_in` split from `src/commands/worklog.rs` |
 | `src/cli.rs` | `Command::Tasks(TasksArgs)` and the args struct |
 | `src/commands/mod.rs` | one `match` arm |
 | `src/commands/sources.rs` (new) | `read_markdown(dir)`, `by_recency`, `relative`, `file_name` and the sealed check, moved out of `src/commands/worklog.rs` and shared |
@@ -610,6 +678,8 @@ enum State { Todo, Doing, Almost, Waiting, Done, Cancelled }
 struct Node {
     marker: Option<State>,   // None for a non-task bullet
     text: String,
+    line: usize,             // 1-based, absolute in the file
+    column: usize,           // 1-based byte column of the '-'
     children: Vec<usize>,    // indices into the arena
 }
 ```
@@ -661,6 +731,10 @@ the tree inside a block never sees a bullet from another block.
   `--all`'s wider `BLOCKED` branch still hides a sole `## Pending`; and a
   heading with no printed task is absent.
 - Determinism: two dossiers with one modification time sort by name.
+- Quickfix positions: `Node` line and byte column across a title, blank lines,
+  two heading blocks and CRLF; a tab counts as one byte even though nesting
+  counts it as four; only section matches are positions, so an ancestor that is
+  not the section's subject is absent; entries have no `FINISHED` positions.
 - Colour in the renderer: a coloured run paints the marker and leaves the text
   alone, dims a line that is only there for context, dims a bullet with no
   marker, and with colour off produces exactly the plain lines.
@@ -693,11 +767,16 @@ the tree inside a block never sees a bullet from another block.
 - A coloured run puts the section hue on the section rule, bold on the source
   heading, the hue on the marker alone, and dim on the line above a match;
   headings from the note stay plain.
+- `--quickfix` prints one location per matching task in the listing's section,
+  source and document order; ancestors and note headings are absent; `--all`
+  adds `FINISHED` and widens `BLOCKED`; finished entry tasks stay hidden; a
+  filtered run contains one dossier; the empty view prints nothing; the location
+  is cyan in a coloured run and the task text is not painted.
 
-`run_in` takes the root, the args and the prompt, so these run against a
-scratch directory. The `Scratch` helper currently lives in
-`src/commands/worklog.rs`'s test module and should move to a shared test
-module rather than be copied.
+`run_in` takes the root, the args, the palette and the picker, so these run
+against a scratch directory. The `Scratch` helper currently lives in
+`src/commands/worklog.rs`'s test module and should move to a shared test module
+rather than be copied.
 
 ## Manual check
 
@@ -709,8 +788,10 @@ cargo test
 cargo run -- tasks
 cargo run -- tasks --all
 cargo run -- tasks --filter auth
-cargo run -- tasks | cat            # plain: no escapes reach a pipe
-NO_COLOR=1 cargo run -- tasks       # plain, in a terminal
+cargo run -- tasks --quickfix
+cargo run -- tasks --quickfix | cat    # plain: no escapes reach a pipe
+cargo run -- tasks | cat               # plain: no escapes reach a pipe
+NO_COLOR=1 cargo run -- tasks          # plain, in a terminal
 ```
 
 ## Out of scope

@@ -25,12 +25,6 @@
       current dossier has a fence, so this is latent; if it bites, track fence
       state and skip what is inside. The parser is deliberately looser than
       CommonMark, so this is a judgment call rather than a clear bug.
-- [ ] `bureau tasks --quickfix`: emit locations an editor can consume
-      (`path:line: text`, or whatever Neovim's quickfix/telescope wants), so the
-      listing jumps straight to a task instead of being grepped for. `Node`
-      carries no line number today; recording one during `parse` is small, and
-      choosing the output shape is the work. General features come first, so
-      this is not a priority.
 
 ## report
 

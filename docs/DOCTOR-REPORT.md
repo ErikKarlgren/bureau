@@ -5,7 +5,7 @@ The implemented decisions differ from this proposal where the discussion
 settled them: bare worklog day headings are errors and are no longer read by
 `worklog`/`report`; a missing `## Worked on Dossiers` is a warning; cross-links
 are checked in both directions; sealed dossiers are skipped for now; and
-`doctor` prints `path:line: Severity: message`. This file remains as the
+`doctor` prints `path:line:column: Severity: message`. This file remains as the
 discussion record.
 
 The short version: `bureau doctor` should be a read-only linter for the *shape*
