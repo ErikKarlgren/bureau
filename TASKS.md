@@ -25,12 +25,6 @@
       current dossier has a fence, so this is latent; if it bites, track fence
       state and skip what is inside. The parser is deliberately looser than
       CommonMark, so this is a judgment call rather than a clear bug.
-- [ ] `bureau tasks --quickfix`: emit locations an editor can consume
-      (`path:line: text`, or whatever Neovim's quickfix/telescope wants), so the
-      listing jumps straight to a task instead of being grepped for. `Node`
-      carries no line number today; recording one during `parse` is small, and
-      choosing the output shape is the work. General features come first, so
-      this is not a priority.
 
 ## report
 
@@ -144,6 +138,19 @@
       to the general tutorial recording.
 - [ ] Consider git hooks later; they are deliberately out of scope for the
       first `bureau init`.
+
+## nvim
+
+- [ ] `:Bureau!` fill-only variants for `tasks` and `doctor`. The commands
+      currently fill and open the quickfix list. A bang would fill without
+      opening, like `:grep` versus `:copen`, so a mapping or autocmd can
+      refresh the list without a split stealing focus, and `:cnext`/`:copen`
+      can open it later. It was left out because the initial workflow always
+      wants the list visible.
+- [ ] Version the generated `.nvim.lua` and let `bureau init` update an
+      existing one: a marker/comment with the template version, plus an
+      explicit refresh/diff so new commands reach existing repositories
+      without overwriting user edits.
 
 ## Miscellaneous
 

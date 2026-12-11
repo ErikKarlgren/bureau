@@ -64,13 +64,16 @@ fn check_one_worklog(
     };
 
     for duplicate in sections.iter().skip(1) {
-        findings.push(Finding::new(
-            dossier.path,
-            duplicate.line,
-            Severity::Error,
-            Check::Worklog,
-            "duplicate '## Worklog' section; only the first one is used",
-        ));
+        findings.push(
+            Finding::new(
+                dossier.path,
+                duplicate.line,
+                Severity::Error,
+                Check::Worklog,
+                "duplicate '## Worklog' section; only the first one is used",
+            )
+            .at_column(duplicate.column()),
+        );
     }
 
     let end = dossier.document.section_end(first);
@@ -104,26 +107,32 @@ fn check_day_heading(
     let (date, target) = match validate_day_heading(heading) {
         Ok(day) => day,
         Err(message) => {
-            findings.push(Finding::new(
-                dossier.path,
-                heading.line,
-                Severity::Error,
-                Check::WorklogDay,
-                message,
-            ));
+            findings.push(
+                Finding::new(
+                    dossier.path,
+                    heading.line,
+                    Severity::Error,
+                    Check::WorklogDay,
+                    message,
+                )
+                .at_column(heading.column()),
+            );
             return;
         }
     };
 
     let expected = format!("../{ENTRIES_DIR}/{date}.md");
     if target != expected {
-        findings.push(Finding::new(
-            dossier.path,
-            heading.line,
-            Severity::Error,
-            Check::WorklogDay,
-            format!("worklog day link points at '{target}', expected '{expected}'"),
-        ));
+        findings.push(
+            Finding::new(
+                dossier.path,
+                heading.line,
+                Severity::Error,
+                Check::WorklogDay,
+                format!("worklog day link points at '{target}', expected '{expected}'"),
+            )
+            .at_column(heading.column()),
+        );
         return;
     }
 
@@ -132,20 +141,26 @@ fn check_day_heading(
         Some(true) => {
             info.valid_days.insert(date, heading.line);
         }
-        Some(false) => findings.push(Finding::new(
-            dossier.path,
-            heading.line,
-            Severity::Error,
-            Check::WorklogDay,
-            format!("worklog day link target '{target}' is not a file"),
-        )),
-        None => findings.push(Finding::new(
-            dossier.path,
-            heading.line,
-            Severity::Error,
-            Check::WorklogDay,
-            format!("worklog day link target '{target}' does not exist"),
-        )),
+        Some(false) => findings.push(
+            Finding::new(
+                dossier.path,
+                heading.line,
+                Severity::Error,
+                Check::WorklogDay,
+                format!("worklog day link target '{target}' is not a file"),
+            )
+            .at_column(heading.column()),
+        ),
+        None => findings.push(
+            Finding::new(
+                dossier.path,
+                heading.line,
+                Severity::Error,
+                Check::WorklogDay,
+                format!("worklog day link target '{target}' does not exist"),
+            )
+            .at_column(heading.column()),
+        ),
     }
 }
 
@@ -166,13 +181,18 @@ fn check_worklog_backlinks(
         let linked = entry_links(&entry.note.document, section);
         let name = dossier_name(dossier.path);
         if !linked.iter().any(|linked| linked.as_str() == name) {
-            findings.push(Finding::new(
-                entry.note.path,
-                section.line,
-                Severity::Warning,
-                Check::CrossLink,
-                format!("dossier '{name}' logs work on {date}, but this entry does not link it"),
-            ));
+            findings.push(
+                Finding::new(
+                    entry.note.path,
+                    section.line,
+                    Severity::Warning,
+                    Check::CrossLink,
+                    format!(
+                        "dossier '{name}' logs work on {date}, but this entry does not link it"
+                    ),
+                )
+                .at_column(section.column()),
+            );
         }
     }
 }
@@ -219,16 +239,19 @@ pub(super) fn check_entry_links(
             }
 
             if !info.dates.contains(&entry.date) {
-                findings.push(Finding::new(
-                    entry.note.path,
-                    link.line,
-                    Severity::Warning,
-                    Check::CrossLink,
-                    format!(
-                        "entry links dossier '{name}', but that dossier has no worklog heading for {}",
-                        entry.date
-                    ),
-                ));
+                findings.push(
+                    Finding::new(
+                        entry.note.path,
+                        link.line,
+                        Severity::Warning,
+                        Check::CrossLink,
+                        format!(
+                            "entry links dossier '{name}', but that dossier has no worklog heading for {}",
+                            entry.date
+                        ),
+                    )
+                    .at_column(link.column),
+                );
             }
         }
     }

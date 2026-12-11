@@ -695,3 +695,120 @@ fn a_label_with_syntax_outside_the_entry_is_a_warning_too() {
         "{found:?}"
     );
 }
+
+#[test]
+fn task_findings_point_at_the_list_marker() {
+    let input = Input {
+        dossiers: vec![note("dossiers/a.md", "## Worklog\n  - [ ]\n")],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[]);
+    let empty = found
+        .iter()
+        .find(|finding| finding.message.contains("empty task"))
+        .expect("the empty task should be reported");
+
+    assert_eq!((empty.line, empty.column), (2, 3));
+}
+
+#[test]
+fn link_findings_point_at_the_opening_bracket() {
+    let input = Input {
+        dossiers: vec![note(
+            "dossiers/a.md",
+            "## Worklog\n- [missing](<../missing.md>)\n",
+        )],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[]);
+    let link = found
+        .iter()
+        .find(|finding| finding.message.contains("does not exist"))
+        .expect("the broken link should be reported");
+
+    assert_eq!((link.line, link.column), (2, 3));
+}
+
+#[test]
+fn an_unclosed_fence_points_at_the_fence() {
+    let input = Input {
+        dossiers: vec![note("dossiers/a.md", "## Worklog\n  ```\n")],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[]);
+    let fence = found
+        .iter()
+        .find(|finding| finding.message.contains("unclosed"))
+        .expect("the fence should be reported");
+
+    assert_eq!((fence.line, fence.column), (2, 3));
+}
+
+#[test]
+fn a_day_heading_points_at_its_hash() {
+    let input = Input {
+        dossiers: vec![note("dossiers/a.md", "## Worklog\n  ### 2026-09-20\n")],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[]);
+    let day = found
+        .iter()
+        .find(|finding| finding.message.contains("must start at the beginning"))
+        .expect("the indented day heading should be reported");
+
+    assert_eq!((day.line, day.column), (2, 3));
+}
+
+#[test]
+fn a_whole_file_finding_starts_at_column_one() {
+    let input = Input {
+        dossiers: vec![note("dossiers/a.md", "\u{feff}## Worklog\n")],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[]);
+    let bom = found
+        .iter()
+        .find(|finding| finding.message.contains("BOM"))
+        .expect("the BOM should be reported");
+
+    assert_eq!((bom.line, bom.column), (1, 1));
+}
+
+#[test]
+fn findings_sort_by_path_line_then_column() {
+    let mut found = vec![
+        Finding::new(Path::new("b.md"), 2, Severity::Warning, Check::Link, "b"),
+        Finding::new(
+            Path::new("a.md"),
+            2,
+            Severity::Warning,
+            Check::TaskMarker,
+            "later",
+        )
+        .at_column(5),
+        Finding::new(
+            Path::new("a.md"),
+            2,
+            Severity::Warning,
+            Check::Link,
+            "earlier",
+        )
+        .at_column(2),
+        Finding::new(
+            Path::new("a.md"),
+            1,
+            Severity::Warning,
+            Check::Link,
+            "first",
+        ),
+    ];
+
+    sort(&mut found);
+
+    assert_eq!(messages(&found), vec!["first", "earlier", "later", "b"]);
+}

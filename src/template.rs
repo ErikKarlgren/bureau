@@ -131,6 +131,26 @@ mod tests {
         );
     }
 
+    /// The repository's own `.gitattributes`, which is not embedded.
+    const REPO_GITATTRIBUTES: &str = include_str!("../.gitattributes");
+
+    /// The attribute rules, without the comments that explain them.
+    fn attribute_rules(contents: &str) -> Vec<&str> {
+        contents
+            .lines()
+            .map(str::trim_end)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect()
+    }
+
+    #[test]
+    fn the_repository_and_generated_gitattributes_share_their_rules() {
+        assert_eq!(
+            attribute_rules(REPO_GITATTRIBUTES),
+            attribute_rules(GITATTRIBUTES)
+        );
+    }
+
     #[test]
     fn tutorial_template_only_uses_known_placeholders() {
         let rendered = render(TUTORIAL, &[("CREATION_DATE", "2026-03-23 10:00:00")]);

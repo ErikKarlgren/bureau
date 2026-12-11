@@ -20,6 +20,7 @@ bureau new entry
 bureau worklog refactor
 bureau tasks
 bureau tasks --all
+bureau tasks --quickfix
 bureau report
 bureau report --from "a week ago"
 bureau doctor
@@ -27,10 +28,10 @@ bureau doctor
 
 `bureau init` sets up a repository in the current directory, or uses the
 repository already there. It checks the author name and email, asking only
-when they are missing, offers a Neovim `.nvim.lua` with automatic folds when
-one is not already present, optionally creates
-`dossiers/0000 - welcome to bureau.md` as a tutorial, and writes
-`.gitattributes`, `.gitignore` and `.editorconfig`. It applies a few
+when they are missing, offers a Neovim `.nvim.lua` with automatic folds and
+`:Bureau tasks`/`:Bureau doctor` commands when one is not already present,
+optionally creates `dossiers/0000 - welcome to bureau.md` as a tutorial, and
+writes `.gitattributes`, `.gitignore` and `.editorconfig`. It applies a few
 repository-local Git settings with `git config --local` (not a root
 `.gitconfig`, which Git would ignore) and commits only the files it created.
 Re-running it is safe: existing files are left alone, and it only prompts for
@@ -144,9 +145,10 @@ from history. The exact rules live in
 non-portable file names, a missing or malformed `## Worklog`, worklog day
 headings that do not link to their entry, empty tasks, task markers
 `bureau tasks` cannot see, line endings, and dossier/entry links that disagree.
-It is read-only, prints one `path:line: Severity: message` finding per line on
-stdout, and exits 1 only when it finds an error. Warnings do not fail the run.
-The exact rules live in [`docs/subcommands/doctor.md`](docs/subcommands/doctor.md).
+It is read-only, prints one `path:line:column: Severity: message` finding per
+line on stdout, and exits 1 only when it finds an error. Warnings do not fail
+the run. The exact rules live in
+[`docs/subcommands/doctor.md`](docs/subcommands/doctor.md).
 
 ## License
 MIT. See [LICENSE](LICENSE).

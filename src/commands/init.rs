@@ -62,7 +62,7 @@ impl Editor {
     const fn label(self) -> &'static str {
         match self {
             Self::None => "None (no editor-specific config)",
-            Self::Neovim => "Neovim (.nvim.lua with automatic folds)",
+            Self::Neovim => "Neovim (.nvim.lua with automatic folds and :Bureau commands)",
         }
     }
 
@@ -451,7 +451,9 @@ fn build_plan(
             root,
             path,
             template::NVIM_CONFIG,
-            Some("Add automatic Markdown folds to Neovim for this repository only."),
+            Some(
+                "Add automatic Markdown folds and :Bureau commands to Neovim for this repository only.",
+            ),
         );
     }
 
@@ -1387,6 +1389,121 @@ vim.api.nvim_out_write("ok\n")
         assert!(
             !stderr.contains("E5112"),
             "the generated .nvim.lua failed: {stderr}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_nvim_commands_fill_quickfix_and_leave_it_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = Scratch::new("init-nvim-commands").unwrap();
+        scratch.init_git();
+        let mut answers = TestAnswers::new();
+        run(&scratch, &mut answers).unwrap();
+        scratch
+            .write("dossiers/1 - test.md", "# 1 - test\n")
+            .unwrap();
+
+        scratch
+            .write(
+                "bureau-fake",
+                r#"#!/bin/sh
+printf '%s\n' "$*" >> args.txt
+case "$1" in
+    tasks)
+        printf '%s\n' 'dossiers/1 - test.md:2:3: - [ ] fake task'
+        exit 0
+        ;;
+    doctor)
+        printf '%s\n' 'dossiers/1 - test.md:4:1: Warning: fake warning'
+        printf '%s\n' '1 warning'
+        exit 1
+        ;;
+esac
+"#,
+            )
+            .unwrap();
+        let fake = scratch.path().join("bureau-fake");
+        let mut permissions = fs::metadata(&fake).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&fake, permissions).unwrap();
+
+        scratch
+            .write(
+                "check.lua",
+                r#"vim.g.bureau_command = vim.fn.getcwd() .. "/bureau-fake"
+
+vim.cmd("Bureau tasks")
+local tasks = vim.fn.getqflist()
+assert(#tasks == 1, "tasks quickfix count: " .. #tasks)
+assert(tasks[1].lnum == 2, "tasks lnum: " .. tasks[1].lnum)
+assert(tasks[1].col == 3, "tasks col: " .. tasks[1].col)
+assert(tasks[1].text == "- [ ] fake task", "tasks text: " .. tasks[1].text)
+local task_file = vim.fn.bufname(tasks[1].bufnr)
+assert(task_file:match("dossiers/1 %- test%.md$"), "tasks file: " .. task_file)
+
+vim.cmd("Bureau tasks --all")
+local all = vim.fn.getqflist()
+assert(#all == 1, "all count: " .. #all)
+
+vim.fn.setqflist({ { filename = "sentinel", lnum = 1, col = 1, text = "sentinel" } }, "r")
+if not pcall(require, "telescope") then
+    vim.cmd("Bureau tasks-telescope")
+    assert(vim.fn.getqflist()[1].text == "sentinel", "tasks-telescope touched the quickfix list")
+end
+
+vim.cmd("Bureau doctor")
+local doctor = vim.fn.getqflist()
+assert(#doctor == 1, "doctor count: " .. #doctor)
+assert(doctor[1].type == "W", "doctor type: " .. tostring(doctor[1].type))
+assert(doctor[1].text == "fake warning", "doctor text: " .. doctor[1].text)
+
+vim.fn.setqflist({ { filename = "sentinel", lnum = 1, col = 1, text = "sentinel" } }, "r")
+pcall(vim.cmd, "Bureau doctor --all")
+assert(vim.fn.getqflist()[1].text == "sentinel", "doctor --all changed the quickfix list")
+
+vim.api.nvim_out_write("ok\n")
+"#,
+            )
+            .unwrap();
+
+        let output = std::process::Command::new("nvim")
+            .current_dir(scratch.path())
+            .args(["--headless", "-u", "NONE", "-n", "-i", "NONE"])
+            .args([
+                "-c",
+                "luafile .nvim.lua",
+                "-c",
+                "luafile check.lua",
+                "-c",
+                "qa!",
+            ])
+            .output();
+
+        let Ok(output) = output else {
+            return;
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert!(
+            stdout.contains("ok") || stderr.contains("ok"),
+            "bureau commands check failed: stdout={stdout:?} stderr={stderr:?}"
+        );
+        assert!(
+            !stderr.contains("E5112"),
+            "the generated .nvim.lua failed: {stderr}"
+        );
+
+        let args = scratch.read("args.txt").unwrap();
+        assert!(
+            args.lines().any(|line| line == "tasks --quickfix --all"),
+            "the --all flag was not passed through: {args:?}"
+        );
+        assert!(
+            !args.lines().any(|line| line.starts_with("doctor --all")),
+            "doctor should not run with --all: {args:?}"
         );
     }
 
