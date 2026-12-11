@@ -5,3 +5,5 @@
 /dossiers
 # Git repo for testing purposes
 /tmp
+# For git worktrees
+.worktrees/

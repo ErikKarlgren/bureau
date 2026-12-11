@@ -11,7 +11,7 @@ use crate::commands::selection::{self, Request};
 use crate::commands::sources;
 use crate::git;
 use crate::style::{self, Palette};
-use crate::tasks::{Outline, Scope, Section, SourceKind};
+use crate::tasks::{Outline, Position, Scope, Section, SourceKind};
 
 /// How a section announces itself.
 const SECTION_RULE: &str = "===";
@@ -29,10 +29,15 @@ const NOTHING_ACTIONABLE: &str = "No actionable tasks";
 /// either way: this command only reports.
 pub fn run(args: &TasksArgs) -> Result<()> {
     let root = git::toplevel()?;
-    println!(
-        "{}",
-        run_in(&root, args, style::for_stdout(), selection::pick)?
-    );
+    let output = run_in(&root, args, style::for_stdout(), selection::pick)?;
+
+    // The quickfix view prints nothing when there is nothing to list, so a pipe
+    // never carries a line that is not a location. The tree view's empty state
+    // is a line of its own and still prints.
+    if !output.is_empty() {
+        println!("{output}");
+    }
+
     Ok(())
 }
 
@@ -69,12 +74,20 @@ fn run_in(
     };
 
     if let Some(dossier) = selected {
-        render_one(&mut files, &dossier, scope, palette)
+        render_one(&mut files, root, &dossier, scope, args.quickfix, palette)
     } else {
         let entries = read_entries(&mut files, root)?;
         let dossiers = sources::read_dossiers(&mut files, root)?;
 
-        render_all(&mut files, &entries, &dossiers, scope, palette)
+        render_all(
+            &mut files,
+            root,
+            &entries,
+            &dossiers,
+            scope,
+            args.quickfix,
+            palette,
+        )
     }
 }
 
@@ -85,9 +98,11 @@ fn run_in(
 /// use, and the sealed ones have already been dropped from the list.
 fn render_all(
     files: &mut Files,
+    root: &Path,
     entries: &[Entry],
     dossiers: &[PathBuf],
     scope: Scope,
+    quickfix: bool,
     palette: Palette,
 ) -> Result<String> {
     // Read and parse every source once, then draw each section from the same
@@ -118,6 +133,16 @@ fn render_all(
         })
         .collect::<Result<_>>()?;
 
+    if quickfix {
+        return Ok(render_quickfix(
+            root,
+            &entry_notes,
+            &dossier_notes,
+            scope,
+            palette,
+        ));
+    }
+
     let mut sections: Vec<(Section, Vec<String>)> = Vec::new();
 
     for &section in scope.sections() {
@@ -125,11 +150,10 @@ fn render_all(
 
         // Entries are listed while they still have something open, and never
         // in `FINISHED`: a task ticked off in a day's notes has served its
-        // purpose, and the entry is its own record. `FINISHED` reaches
-        // dossiers only, which is why the two loops are not the same shape --
-        // the wider `BLOCKED` that `--all` asks for covers both.
-        if section != Section::Finished {
-            for note in &entry_notes {
+        // purpose, and the entry is its own record. `SourceKind::shows` is the
+        // rule; `push_source` drops a source with nothing for this section.
+        for note in &entry_notes {
+            if note.kind.shows(section) {
                 push_source(&mut lines, note.lines(section, scope, palette));
             }
         }
@@ -146,7 +170,14 @@ fn render_all(
 }
 
 /// The one dossier a filtered run prints.
-fn render_one(files: &mut Files, path: &Path, scope: Scope, palette: Palette) -> Result<String> {
+fn render_one(
+    files: &mut Files,
+    root: &Path,
+    path: &Path,
+    scope: Scope,
+    quickfix: bool,
+    palette: Palette,
+) -> Result<String> {
     let note = Note::read(
         files,
         path,
@@ -154,6 +185,17 @@ fn render_one(files: &mut Files, path: &Path, scope: Scope, palette: Palette) ->
         SourceKind::Dossier,
         palette,
     )?;
+
+    if quickfix {
+        return Ok(render_quickfix(
+            root,
+            &[],
+            std::slice::from_ref(&note),
+            scope,
+            palette,
+        ));
+    }
+
     let mut sections: Vec<(Section, Vec<String>)> = Vec::new();
 
     for &section in scope.sections() {
@@ -164,6 +206,40 @@ fn render_one(files: &mut Files, path: &Path, scope: Scope, palette: Palette) ->
     }
 
     Ok(assemble(&sections, palette))
+}
+
+/// One `path:line:column: text` line per task, in the listing's order.
+///
+/// The sections print in their usual order, and each section keeps its usual
+/// source order; within a source the tasks are in document order. Only tasks
+/// that belong to a section are locations: ancestors and heading lines are
+/// context, not places to jump to. The path is relative to the repository root
+/// and uses `/` on every platform, and the column is the byte column of the
+/// bullet's `-`, which is what an editor's `%c` expects.
+fn render_quickfix(
+    root: &Path,
+    entries: &[Note],
+    dossiers: &[Note],
+    scope: Scope,
+    palette: Palette,
+) -> String {
+    let mut lines = Vec::new();
+
+    for &section in scope.sections() {
+        for note in entries.iter().chain(dossiers) {
+            let path = sources::relative_text(&note.path, root);
+            for position in note.positions(section, scope) {
+                let location = format!("{path}:{}:{}:", position.line, position.column);
+                lines.push(format!(
+                    "{} {}",
+                    palette.path().paint(&location),
+                    position.text
+                ));
+            }
+        }
+    }
+
+    lines.join("\n")
 }
 
 /// The section headings and their trees, spaced so each dossier reads as its
@@ -212,6 +288,8 @@ struct Note {
     outline: Outline,
     /// Whether the note is an entry or a dossier.
     kind: SourceKind,
+    /// Where the note is, for the quickfix view.
+    path: PathBuf,
 }
 
 impl Note {
@@ -229,6 +307,7 @@ impl Note {
             heading: palette.heading().paint(&format!("# {heading}")),
             outline: Outline::parse(contents),
             kind,
+            path: path.to_path_buf(),
         })
     }
 
@@ -243,6 +322,11 @@ impl Note {
         shown.push(self.heading.clone());
         shown.extend(lines);
         shown
+    }
+
+    /// The tasks this note prints in `section`, as quickfix locations.
+    fn positions(&self, section: Section, scope: Scope) -> Vec<Position> {
+        self.outline.positions(self.kind, section, scope)
     }
 }
 
@@ -324,6 +408,15 @@ mod tests {
             filter: None,
             menu: false,
             all,
+            quickfix: false,
+        }
+    }
+
+    /// Arguments for the quickfix view, listing everything.
+    fn quickfix_args(all: bool) -> TasksArgs {
+        TasksArgs {
+            quickfix: true,
+            ..args(all)
         }
     }
 
@@ -769,6 +862,7 @@ mod tests {
             filter: None,
             menu: true,
             all: false,
+            quickfix: false,
         };
         let out = run_in(scratch.path(), &menu, Palette::OFF, picked).unwrap();
 
@@ -825,6 +919,7 @@ mod tests {
             filter: Some(Filter::Matching("other".to_owned())),
             menu: false,
             all: false,
+            quickfix: false,
         };
         let out = run_in(scratch.path(), &filtered, Palette::OFF, no_picker).unwrap();
 
@@ -841,6 +936,7 @@ mod tests {
             filter: Some(Filter::Matching("nonsense".to_owned())),
             menu: false,
             all: false,
+            quickfix: false,
         };
 
         let error = run_in(scratch.path(), &filtered, Palette::OFF, no_picker).unwrap_err();
@@ -874,6 +970,7 @@ mod tests {
             filter: Some(Filter::Newest),
             menu: false,
             all: false,
+            quickfix: false,
         };
         let out = run_in(scratch.path(), &filtered, Palette::OFF, picked).unwrap();
 
@@ -898,6 +995,7 @@ mod tests {
             filter: Some(Filter::Newest),
             menu: false,
             all: false,
+            quickfix: false,
         };
         let out = run_in(scratch.path(), &filtered, Palette::OFF, no_picker).unwrap();
 
@@ -906,5 +1004,186 @@ mod tests {
             "expected the newest dossier:\n{out}"
         );
         assert!(!out.contains("refactor auth"), "{out}");
+    }
+
+    #[test]
+    fn quickfix_prints_one_location_per_task_in_listing_order() {
+        let scratch = with_dossier("tasks-quickfix");
+        let out = run_in(
+            scratch.path(),
+            &quickfix_args(false),
+            Palette::OFF,
+            no_picker,
+        )
+        .unwrap();
+
+        // Section order first, source order within a section, and document
+        // order within a source. `- [x] Create tests` is only the ancestor of
+        // an open task here, so it is not a location of its own.
+        assert_eq!(
+            out,
+            "\
+dossiers/1234 - refactor auth.md:3:1: - [o] Split auth.rs
+dossiers/1234 - refactor auth.md:7:3: - [o] Data structures
+dossiers/1234 - refactor auth.md:8:5: - [ ] Evil path
+dossiers/1234 - refactor auth.md:5:3: - [?] API: waiting on John"
+        );
+    }
+
+    #[test]
+    fn quickfix_leaves_out_ancestors_and_note_headings() {
+        let scratch = Scratch::new("tasks-quickfix-context").unwrap();
+        scratch
+            .write(
+                "dossiers/1 - context.md",
+                "# 1 - context\n## Notes\n- Some context\n  - [ ] A task\n",
+            )
+            .unwrap();
+
+        let out = run_in(
+            scratch.path(),
+            &quickfix_args(false),
+            Palette::OFF,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(out, "dossiers/1 - context.md:4:3: - [ ] A task");
+    }
+
+    #[test]
+    fn quickfix_with_all_prints_finished_dossier_tasks_last() {
+        let scratch = with_dossier("tasks-quickfix-all");
+        let out = run_in(
+            scratch.path(),
+            &quickfix_args(true),
+            Palette::OFF,
+            no_picker,
+        )
+        .unwrap();
+
+        let finished = "\
+dossiers/1234 - refactor auth.md:2:1: - [x] Check current auth docs
+dossiers/1234 - refactor auth.md:4:3: - [x] Data structures";
+        assert!(out.ends_with(finished), "{out}");
+        // A finished task with open work below it belongs to neither section.
+        assert!(!out.contains("Create tests"), "{out}");
+    }
+
+    #[test]
+    fn quickfix_with_all_lists_the_branch_a_wait_holds_up() {
+        let scratch = Scratch::new("tasks-quickfix-blocked-all").unwrap();
+        scratch
+            .write(
+                "dossiers/1 - wait.md",
+                "- [?] Waiting on John\n  - [ ] Held up\n",
+            )
+            .unwrap();
+
+        let narrow = run_in(
+            scratch.path(),
+            &quickfix_args(false),
+            Palette::OFF,
+            no_picker,
+        )
+        .unwrap();
+        assert_eq!(narrow, "dossiers/1 - wait.md:1:1: - [?] Waiting on John");
+
+        let wide = run_in(
+            scratch.path(),
+            &quickfix_args(true),
+            Palette::OFF,
+            no_picker,
+        )
+        .unwrap();
+        assert_eq!(
+            wide,
+            "\
+dossiers/1 - wait.md:1:1: - [?] Waiting on John
+dossiers/1 - wait.md:2:3: - [ ] Held up"
+        );
+    }
+
+    #[test]
+    fn quickfix_lists_entries_before_dossiers_and_hides_finished_entry_tasks() {
+        let scratch = with_dossier("tasks-quickfix-entry");
+        scratch
+            .write(
+                "entries/2026-09-19.md",
+                "## Notes\n- [x] Done that day\n- [ ] Still open\n",
+            )
+            .unwrap();
+
+        let out = run_in(
+            scratch.path(),
+            &quickfix_args(true),
+            Palette::OFF,
+            no_picker,
+        )
+        .unwrap();
+
+        let entry = "entries/2026-09-19.md:3:1: - [ ] Still open";
+        assert!(out.contains(entry), "{out}");
+        assert!(!out.contains("Done that day"), "{out}");
+
+        let entry_at = out.find(entry).unwrap();
+        let dossier_at = out.find("dossiers/1234 - refactor auth.md").unwrap();
+        assert!(
+            entry_at < dossier_at,
+            "entries print before dossiers:\n{out}"
+        );
+    }
+
+    #[test]
+    fn quickfix_prints_nothing_when_there_is_nothing_to_list() {
+        let scratch = Scratch::new("tasks-quickfix-empty").unwrap();
+        let out = run_in(
+            scratch.path(),
+            &quickfix_args(false),
+            Palette::OFF,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(out, "");
+    }
+
+    #[test]
+    fn quickfix_narrows_to_the_filtered_dossier() {
+        let scratch = with_dossier("tasks-quickfix-filter");
+        scratch
+            .write("dossiers/2 - other.md", "- [ ] Elsewhere\n")
+            .unwrap();
+
+        let filtered = TasksArgs {
+            filter: Some(Filter::Matching("other".to_owned())),
+            menu: false,
+            all: false,
+            quickfix: true,
+        };
+        let out = run_in(scratch.path(), &filtered, Palette::OFF, no_picker).unwrap();
+
+        assert_eq!(out, "dossiers/2 - other.md:1:1: - [ ] Elsewhere");
+    }
+
+    #[test]
+    fn quickfix_paints_the_location_only() {
+        let scratch = with_dossier("tasks-quickfix-colour");
+        let out = run_in(
+            scratch.path(),
+            &quickfix_args(false),
+            Palette::ON,
+            no_picker,
+        )
+        .unwrap();
+
+        assert!(
+            out.contains(
+                "\x1b[36mdossiers/1234 - refactor auth.md:3:1:\x1b[0m - [o] Split auth.rs"
+            ),
+            "{out:?}"
+        );
+        // The task text is not painted, just like doctor's message.
+        assert!(!out.contains("\x1b[34m[o]\x1b[0m"), "{out:?}");
     }
 }

@@ -18,33 +18,23 @@ pub(super) fn check_links(
         }
 
         if link.malformed {
-            findings.push(Finding::new(
-                note.path,
-                link.line,
-                Severity::Warning,
-                Check::Link,
+            findings.push(link_finding(
+                note,
+                link,
                 "malformed link: the target or its closing parenthesis is missing",
             ));
             continue;
         }
 
         if link.target.trim().is_empty() {
-            findings.push(Finding::new(
-                note.path,
-                link.line,
-                Severity::Warning,
-                Check::Link,
-                "empty link target",
-            ));
+            findings.push(link_finding(note, link, "empty link target"));
             continue;
         }
 
         if !link.angle && link.target.chars().any(char::is_whitespace) {
-            findings.push(Finding::new(
-                note.path,
-                link.line,
-                Severity::Warning,
-                Check::Link,
+            findings.push(link_finding(
+                note,
+                link,
                 "link target contains spaces; wrap it in <...>",
             ));
             continue;
@@ -59,23 +49,31 @@ pub(super) fn check_links(
         let resolved = parent.join(target);
 
         match lookup(&resolved) {
-            None => findings.push(Finding::new(
-                note.path,
-                link.line,
-                Severity::Warning,
-                Check::Link,
+            None => findings.push(link_finding(
+                note,
+                link,
                 format!("link target '{}' does not exist", link.target),
             )),
-            Some(false) => findings.push(Finding::new(
-                note.path,
-                link.line,
-                Severity::Warning,
-                Check::Link,
+            Some(false) => findings.push(link_finding(
+                note,
+                link,
                 format!("link target '{}' is not a file", link.target),
             )),
             Some(true) => {}
         }
     }
+}
+
+/// A link finding, pointed at the link's opening `[`.
+fn link_finding(note: &Parsed<'_>, link: &Link, message: impl Into<String>) -> Finding {
+    Finding::new(
+        note.path,
+        link.line,
+        Severity::Warning,
+        Check::Link,
+        message,
+    )
+    .at_column(link.column)
 }
 
 pub(super) fn entry_links(document: &Document, section: &Heading) -> Vec<String> {

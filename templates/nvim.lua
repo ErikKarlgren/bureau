@@ -215,3 +215,268 @@ vim.api.nvim_create_autocmd({ "BufEnter", "FileType" }, {
 })
 
 apply()
+
+-------------------------------------------------------------------------------
+-- `:Bureau` commands.
+--
+-- `:Bureau tasks` fills Neovim's quickfix list from `bureau tasks --quickfix`
+-- and opens it. `:Bureau doctor` does the same with `bureau doctor`. The
+-- `-telescope` variants open the same locations in Telescope without touching
+-- the quickfix list. Telescope is optional; those variants warn when it is not
+-- installed.
+--
+-- The tasks variants accept `--all`; `doctor` has no such flag. These commands
+-- need Neovim 0.10+ for `vim.system` and `vim.fs.root`.
+-------------------------------------------------------------------------------
+
+local function bureau_binary()
+    local configured = vim.g.bureau_command
+    if type(configured) == "string" and configured ~= "" then
+        return configured
+    end
+    return vim.fn.exepath("bureau")
+end
+
+-- The command runs in the current buffer's repository, not in the directory of
+-- this file: one Neovim session can source several `.nvim.lua` files.
+local function repository_root()
+    local found = vim.fs.root(0, ".git")
+    if found then
+        return found
+    end
+
+    local cwd = vim.fn.getcwd()
+    local ok, top = pcall(vim.fn.systemlist, { "git", "-C", cwd, "rev-parse", "--show-toplevel" })
+    if ok and top[1] and top[1] ~= "" then
+        return top[1]
+    end
+    return nil
+end
+
+local function parse_tasks(output, root)
+    local entries = {}
+    for line in output:gmatch("[^\n]+") do
+        line = line:gsub("\r$", "")
+        local path, lnum, col, text = line:match("^(.-):(%d+):(%d+): (.*)$")
+        if path then
+            entries[#entries + 1] = {
+                filename = vim.fs.joinpath(root, path),
+                lnum = tonumber(lnum),
+                col = tonumber(col),
+                text = text,
+            }
+        end
+    end
+    return entries
+end
+
+local function parse_doctor(output, root)
+    local entries = {}
+    local summary = nil
+    for line in output:gmatch("[^\n]+") do
+        line = line:gsub("\r$", "")
+        local path, lnum, col, severity, message = line:match("^(.-):(%d+):(%d+): (%a+): (.*)$")
+        if path and (severity == "Warning" or severity == "Error") then
+            entries[#entries + 1] = {
+                filename = vim.fs.joinpath(root, path),
+                lnum = tonumber(lnum),
+                col = tonumber(col),
+                text = message,
+                type = severity:sub(1, 1),
+                severity = severity,
+            }
+        elseif line ~= "" then
+            summary = line
+        end
+    end
+    return entries, summary
+end
+
+local function bureau_run(command, flags)
+    local binary = bureau_binary()
+    if binary == "" then
+        vim.notify("bureau: executable not found", vim.log.levels.ERROR)
+        return nil
+    end
+
+    local root = repository_root()
+    if not root then
+        vim.notify("bureau: not inside a Git repository", vim.log.levels.ERROR)
+        return nil
+    end
+
+    local args = { binary, command }
+    vim.list_extend(args, flags)
+
+    local ok, result = pcall(vim.system, args, { cwd = root, text = true })
+    if not ok then
+        vim.notify("bureau: could not run '" .. binary .. "'", vim.log.levels.ERROR)
+        return nil
+    end
+
+    local waited, completed = pcall(function()
+        return result:wait()
+    end)
+    if not waited then
+        vim.notify("bureau: could not run '" .. binary .. "'", vim.log.levels.ERROR)
+        return nil
+    end
+
+    return completed, root
+end
+
+local function bureau_entries(command, flags)
+    local completed, root = bureau_run(command, flags)
+    if not completed then
+        return nil
+    end
+
+    local entries, summary
+    if command == "tasks" then
+        entries = parse_tasks(completed.stdout, root)
+    else
+        entries, summary = parse_doctor(completed.stdout, root)
+    end
+
+    if completed.stderr ~= "" then
+        local failed = completed.code ~= 0 and #entries == 0
+        vim.notify(completed.stderr, failed and vim.log.levels.ERROR or vim.log.levels.WARN)
+    end
+
+    if command == "tasks" then
+        if completed.code ~= 0 then
+            return nil
+        end
+        if #entries == 0 then
+            vim.notify("bureau tasks: no actionable tasks", vim.log.levels.INFO)
+            return nil
+        end
+        return entries
+    end
+
+    -- `bureau doctor` exits 1 when it found errors; that is a successful run
+    -- with findings, so only an empty result is a failure.
+    if #entries == 0 then
+        if completed.code ~= 0 then
+            if completed.stderr == "" then
+                vim.notify("bureau doctor: failed", vim.log.levels.ERROR)
+            end
+            return nil
+        end
+        vim.notify(summary or "bureau doctor: no findings", vim.log.levels.INFO)
+        return nil
+    end
+
+    return entries
+end
+
+local function bureau_quickfix(command, flags)
+    local entries = bureau_entries(command, flags)
+    if not entries then
+        return
+    end
+
+    local items = {}
+    for _, entry in ipairs(entries) do
+        items[#items + 1] = {
+            filename = entry.filename,
+            lnum = entry.lnum,
+            col = entry.col,
+            text = entry.text,
+            type = entry.type,
+        }
+    end
+
+    vim.fn.setqflist({}, "r", { items = items, title = "bureau " .. command })
+    vim.cmd("copen")
+end
+
+local function bureau_telescope(command, flags)
+    local ok, telescope = pcall(function()
+        return {
+            pickers = require("telescope.pickers"),
+            finders = require("telescope.finders"),
+            previewers = require("telescope.previewers"),
+            conf = require("telescope.config").values,
+        }
+    end)
+    if not ok then
+        vim.notify("bureau: Telescope is not installed", vim.log.levels.WARN)
+        return
+    end
+
+    local entries = bureau_entries(command, flags)
+    if not entries then
+        return
+    end
+
+    telescope.pickers
+        .new({}, {
+            prompt_title = "bureau " .. command,
+            finder = telescope.finders.new_table({
+                results = entries,
+                entry_maker = function(entry)
+                    local display = entry.text
+                    if entry.severity then
+                        display = entry.severity .. ": " .. display
+                    end
+                    return {
+                        value = entry,
+                        display = display,
+                        ordinal = entry.filename .. " " .. display,
+                        filename = entry.filename,
+                        lnum = entry.lnum,
+                        col = entry.col,
+                    }
+                end,
+            }),
+            previewer = telescope.previewers.vimgrep.new({}),
+            sorter = telescope.conf.generic_sorter({}),
+        })
+        :find()
+end
+
+vim.api.nvim_create_user_command("Bureau", function(opts)
+    local action, extra = opts.args:match("^(%S+)%s*(.*)$")
+    local tasks = action == "tasks" or action == "tasks-telescope"
+    local doctor = action == "doctor" or action == "doctor-telescope"
+    local telescope = action == "tasks-telescope" or action == "doctor-telescope"
+
+    if not tasks and not doctor then
+        vim.notify(
+            "bureau: expected tasks, tasks-telescope, doctor or doctor-telescope",
+            vim.log.levels.ERROR
+        )
+        return
+    end
+    if extra ~= "" and extra ~= "--all" then
+        vim.notify("bureau: unknown argument '" .. extra .. "'", vim.log.levels.ERROR)
+        return
+    end
+    if extra == "--all" and not tasks then
+        vim.notify("bureau: --all is only supported for tasks", vim.log.levels.ERROR)
+        return
+    end
+
+    local command = tasks and "tasks" or "doctor"
+    local flags = {}
+    if tasks then
+        table.insert(flags, "--quickfix")
+        if extra == "--all" then
+            table.insert(flags, "--all")
+        end
+    end
+
+    if telescope then
+        bureau_telescope(command, flags)
+    else
+        bureau_quickfix(command, flags)
+    end
+end, {
+    nargs = "+",
+    complete = function()
+        return { "tasks", "tasks-telescope", "doctor", "doctor-telescope" }
+    end,
+    desc = "Run bureau tasks or doctor",
+    force = true,
+})

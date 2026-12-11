@@ -25,12 +25,6 @@
       current dossier has a fence, so this is latent; if it bites, track fence
       state and skip what is inside. The parser is deliberately looser than
       CommonMark, so this is a judgment call rather than a clear bug.
-- [ ] `bureau tasks --quickfix`: emit locations an editor can consume
-      (`path:line: text`, or whatever Neovim's quickfix/telescope wants), so the
-      listing jumps straight to a task instead of being grepped for. `Node`
-      carries no line number today; recording one during `parse` is small, and
-      choosing the output shape is the work. General features come first, so
-      this is not a priority.
 
 ## report
 
@@ -145,10 +139,24 @@
 - [ ] Consider git hooks later; they are deliberately out of scope for the
       first `bureau init`.
 
+## nvim
+
+- [ ] `:Bureau!` fill-only variants for `tasks` and `doctor`. The commands
+      currently fill and open the quickfix list. A bang would fill without
+      opening, like `:grep` versus `:copen`, so a mapping or autocmd can
+      refresh the list without a split stealing focus, and `:cnext`/`:copen`
+      can open it later. It was left out because the initial workflow always
+      wants the list visible.
+- [ ] Version the generated `.nvim.lua` and let `bureau init` update an
+      existing one: a marker/comment with the template version, plus an
+      explicit refresh/diff so new commands reach existing repositories
+      without overwriting user edits.
+
 ## Miscellaneous
 
 - [ ] Rework the `README.md` to make it easier to understand to other people how `bureau` is meant to be used. Mention how the repo owner uses it with neovim+telescope, and how it should also work fine with vscode (ctrl-p toquickly switch between files, etc) and other code editors.
       - Mention too how the tool has been mostly vibecoded with Deepseek (because the implementation doesn't interest me thaaaat much in comparison to other personal projects, although it does a bit), but how at the same time it's meant for manual workflows
+      - Make the small dependency footprint a selling point: five direct dependencies (anyhow, chrono, clap, dialoguer, sanitise-file-name) and 68 crates in `Cargo.lock`, so a cold `cargo build --release` takes seconds and `cargo install` is not a coffee break. The whole point is that a single self-contained binary drops into a notes repository without dragging a toolchain-sized dependency tree behind it.
       - The repo owner shall write the readme themselves and manually, so the LLM must simply help them brainstorm, structure the file and fix typos and wording issues
       - This tool should also work well enough with Obsidian, Joplin, ... right?
 - [ ] Add a logo to the readme. I'm thinking of a drawer full of dossiers, maybe showing git-related. I wonder if I should really make it with AI due to ethical concerns, even if most of the code here has been written by deepseek.

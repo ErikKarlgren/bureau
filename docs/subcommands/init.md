@@ -35,8 +35,8 @@ complete. It then asks only about things that are missing or optional.
    the existing value as the default.
 3. **Editor configuration.** Only when `.nvim.lua` is missing. `None` is the
    default unless `$EDITOR` names `nvim` or `neovim`. The picker labels say
-   that Neovim adds a repository-local `.nvim.lua` with automatic folds, and
-   that `None` adds no editor-specific config.
+   that Neovim adds a repository-local `.nvim.lua` with automatic folds and
+   `:Bureau` commands, and that `None` adds no editor-specific config.
 4. **Welcome dossier.** Only when the repository has neither a tutorial
    dossier nor any other dossier. If it already has one, or already has notes,
    the command says so and skips the question.
@@ -86,8 +86,29 @@ Only written when Neovim is chosen, and only when the file does not already
 exist. If it exists, the command reports it and leaves it alone instead of
 asking which editor to use. It contains a `foldexpr` that combines Markdown
 heading levels with list indentation, applies to Markdown buffers under the
-repository, and leaves
-other windows' fold settings alone. Folds start open (`foldlevel=99`).
+repository, and leaves other windows' fold settings alone. Folds start open
+(`foldlevel=99`).
+
+It also defines a `:Bureau` command:
+
+- `:Bureau tasks` fills Neovim's quickfix list from `bureau tasks --quickfix`
+  and opens it. `:Bureau tasks --all` also lists finished tasks.
+- `:Bureau tasks-telescope` opens the same tasks in a Telescope picker without
+  touching the quickfix list; it accepts `--all` too.
+- `:Bureau doctor` fills the quickfix list from `bureau doctor` and opens it.
+  Findings use Vim's warning/error type (`W`/`E`); `bureau doctor` exits 1 when
+  it finds errors, but that is not treated as a failure.
+- `:Bureau doctor-telescope` opens the findings in a Telescope picker.
+
+The Telescope variants warn when Telescope is not installed. The commands use
+the current buffer's repository and the `bureau` executable on `PATH`; set
+`vim.g.bureau_command` to use a different binary. They need Neovim 0.10+. There
+is no `--filter`; use Telescope's search for that. A fill-only `:Bureau!`
+variant is a future idea in [`TASKS.md`](../../TASKS.md).
+
+Because the file is only written when missing, an existing repository keeps the
+template it was created with; versioning and refreshing it is another
+[`TASKS.md`](../../TASKS.md) idea.
 
 Neovim reads this file only when `exrc` is enabled and the file is trusted.
 Add this to the user's `init.lua`:

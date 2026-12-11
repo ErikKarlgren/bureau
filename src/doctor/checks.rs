@@ -85,14 +85,17 @@ fn check_encoding(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
 }
 
 fn check_fence(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
-    if let Some(line) = note.document.unclosed_fence() {
-        findings.push(Finding::new(
-            note.path,
-            line,
-            Severity::Error,
-            Check::Fence,
-            "unclosed fenced code block",
-        ));
+    if let Some((line, column)) = note.document.unclosed_fence() {
+        findings.push(
+            Finding::new(
+                note.path,
+                line,
+                Severity::Error,
+                Check::Fence,
+                "unclosed fenced code block",
+            )
+            .at_column(column),
+        );
     }
 }
 
@@ -104,13 +107,16 @@ fn check_tasks(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
                 if crate::tasks::task_marker(&bullet.text).is_some()
                     || looks_like_invalid_marker(&bullet.text)
                 {
-                    findings.push(Finding::new(
-                        note.path,
-                        bullet.line,
-                        Severity::Warning,
-                        Check::TaskBullet,
-                        "task marker on a bullet that does not start with '-'; bureau tasks only reads '-' bullets",
-                    ));
+                    findings.push(
+                        Finding::new(
+                            note.path,
+                            bullet.line,
+                            Severity::Warning,
+                            Check::TaskBullet,
+                            "task marker on a bullet that does not start with '-'; bureau tasks only reads '-' bullets",
+                        )
+                        .at_column(bullet.column),
+                    );
                 }
             }
         }
@@ -120,28 +126,34 @@ fn check_tasks(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
 fn check_dash_task(note: &Parsed<'_>, bullet: &Bullet, findings: &mut Vec<Finding>) {
     if let Some((state, text)) = crate::tasks::task_marker(&bullet.text) {
         if text.trim().is_empty() {
-            findings.push(Finding::new(
-                note.path,
-                bullet.line,
-                Severity::Warning,
-                Check::EmptyTask,
-                format!(
-                    "empty task; bureau tasks lists it as '- [{}]'",
-                    state.symbol()
-                ),
-            ));
+            findings.push(
+                Finding::new(
+                    note.path,
+                    bullet.line,
+                    Severity::Warning,
+                    Check::EmptyTask,
+                    format!(
+                        "empty task; bureau tasks lists it as '- [{}]'",
+                        state.symbol()
+                    ),
+                )
+                .at_column(bullet.column),
+            );
         }
         return;
     }
 
     if looks_like_invalid_marker(&bullet.text) {
-        findings.push(Finding::new(
-            note.path,
-            bullet.line,
-            Severity::Warning,
-            Check::TaskMarker,
-            "not a recognised task marker; bureau tasks treats it as prose",
-        ));
+        findings.push(
+            Finding::new(
+                note.path,
+                bullet.line,
+                Severity::Warning,
+                Check::TaskMarker,
+                "not a recognised task marker; bureau tasks treats it as prose",
+            )
+            .at_column(bullet.column),
+        );
     }
 }
 

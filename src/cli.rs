@@ -84,6 +84,10 @@ pub struct TasksArgs {
     /// Also list finished and cancelled dossier tasks
     #[arg(long)]
     pub all: bool,
+
+    /// Print one `path:line:column:` location per task instead of the tree
+    #[arg(long)]
+    pub quickfix: bool,
 }
 
 /// Arguments for `bureau report`.
@@ -202,6 +206,21 @@ mod tests {
             &["tasks", "--menu"],
             &["worklog", "auth"],
             &["worklog", "--menu"],
+        ];
+
+        for &arguments in cases {
+            assert!(parse(arguments).is_ok(), "{arguments:?} should be accepted");
+        }
+    }
+
+    #[test]
+    fn tasks_accepts_quickfix_with_every_selection() {
+        let cases: &[&[&str]] = &[
+            &["tasks", "--quickfix"],
+            &["tasks", "--quickfix", "--all"],
+            &["tasks", "--quickfix", "--filter", "auth"],
+            &["tasks", "--quickfix", "--filter"],
+            &["tasks", "--quickfix", "--menu"],
         ];
 
         for &arguments in cases {

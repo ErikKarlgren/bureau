@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JUST_VERSION: "1.59.0"
+  STYLUA_VERSION: "2.6.0"
+  ACTIONLINT_VERSION: "1.7.12"
+  NVIM_VERSION: "0.12.6"
+  # SHA-256 of the exact release archives above; keep these in step with the
+  # versions. The actionlint hash is also published as
+  # actionlint_${ACTIONLINT_VERSION}_checksums.txt.
+  JUST_WINDOWS_SHA256: "9c5463e2d0974e31bee71346aa5cbf19167de1585a4abc1bae7b3b04604ea9c0"
+  STYLUA_SHA256: "a485f72bbfa22e4642e77a84b5edc2611a5cab7477b34e2e709dd8f78e919895"
+  ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+  NVIM_LINUX_SHA256: "474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87"
+  NVIM_WINDOWS_SHA256: "4e12b7103b601ffc8f25954b4da100f339faa73dccb69a5b135e897fa3d893ed"
+
+jobs:
+  ubuntu:
+    name: Ubuntu
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only save from main, so a pull request cannot poison the cache.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The pinned action commit also pins the versions of the tools it installs.
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: just,typos,zizmor
+
+      # stylua and actionlint are not in install-action's manifest and are not
+      # crates, so they come straight from their pinned release archives.
+      - name: Install stylua and actionlint
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/stylua.zip" \
+            "https://github.com/JohnnyMorganz/StyLua/releases/download/v${STYLUA_VERSION}/stylua-linux-x86_64.zip"
+          printf '%s  %s\n' "$STYLUA_SHA256" "$RUNNER_TEMP/stylua.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/stylua.zip" -d "$bin"
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$bin" actionlint
+          echo "$bin" >> "$GITHUB_PATH"
+
+      # The two Neovim tests return early when `nvim` is missing, so they only
+      # verify the embedded `.nvim.lua` template when it is installed. Both
+      # jobs install the same pinned release, so the template is checked
+      # against one version and its Windows branch is exercised too.
+      - name: Install Neovim
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/nvim.tar.gz" \
+            "https://github.com/neovim/neovim/releases/download/v${NVIM_VERSION}/nvim-linux-x86_64.tar.gz"
+          printf '%s  %s\n' "$NVIM_LINUX_SHA256" "$RUNNER_TEMP/nvim.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nvim.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+
+      # A silent skip is the failure mode to guard against: if this step cannot
+      # see `nvim`, the two Neovim tests would pass without ever running it.
+      - name: Verify Neovim
+        run: nvim --version
+
+      - name: Check
+        run: just ci-full
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only save from main, so a pull request cannot poison the cache.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # install-action needs `unzip` to install just on Windows, and the runner
+      # does not have it, so this job installs the pinned archive directly.
+      - name: Install just
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "just.zip"
+          Invoke-WebRequest -Uri "https://github.com/casey/just/releases/download/$env:JUST_VERSION/just-$env:JUST_VERSION-x86_64-pc-windows-msvc.zip" -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 2
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:JUST_WINDOWS_SHA256) {
+              throw "just archive checksum mismatch: $hash"
+          }
+          $bin = Join-Path $env:RUNNER_TEMP "just-bin"
+          Expand-Archive -Path $zip -DestinationPath $bin -Force
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Install Neovim
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "nvim.zip"
+          Invoke-WebRequest -Uri "https://github.com/neovim/neovim/releases/download/v$env:NVIM_VERSION/nvim-win64.zip" -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 2
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:NVIM_WINDOWS_SHA256) {
+              throw "Neovim archive checksum mismatch: $hash"
+          }
+          Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP -Force
+          (Join-Path $env:RUNNER_TEMP "nvim-win64\bin") | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Verify Neovim
+        run: nvim --version
+
+      # `just ci` is the portable subset: the stylua, spelling and workflow
+      # checks need tools that are only installed on the Ubuntu job. The Neovim
+      # template tests do run here, since Neovim is installed above.
+      - name: Check
+        run: just ci
