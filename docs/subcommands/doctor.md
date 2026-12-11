@@ -73,6 +73,11 @@ path:line:column: Severity: message
 - The last line is a summary: `3 warnings`, `1 error, 2 warnings`,
   `No formatting issues found`.
 
+The `.nvim.lua` written by `bureau init` defines `:Bureau doctor` and
+`:Bureau doctor-telescope`, which put these findings in the quickfix list or a
+Telescope picker; the quickfix entries use `type = "W"`/`"E"`. See
+[`init.md`](init.md).
+
 On a terminal, `path:line:column:` is cyan (the existing path colour),
 `Warning: …` is bold yellow and `Error: …` is bold red. Colour is only an aid:
 when stdout is not a terminal, and when `NO_COLOR` is set to anything non-empty

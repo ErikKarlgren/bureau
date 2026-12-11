@@ -303,6 +303,11 @@ The lines fit an `errorformat` with `%f:%l:%c:%m` (Vim's default pattern set
 already contains compiler-style patterns; if yours does not, add it). Running
 from the repository root is what makes the relative paths resolve.
 
+The `.nvim.lua` written by `bureau init` also defines `:Bureau tasks` and
+`:Bureau tasks-telescope`: the first fills and opens the quickfix list, the
+second opens a Telescope picker without touching it, and both accept `--all`.
+See [`init.md`](init.md).
+
 ## Colour
 
 Colour is an aid to scanning, never a carrier of information. Every hue repeats

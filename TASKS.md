@@ -139,6 +139,19 @@
 - [ ] Consider git hooks later; they are deliberately out of scope for the
       first `bureau init`.
 
+## nvim
+
+- [ ] `:Bureau!` fill-only variants for `tasks` and `doctor`. The commands
+      currently fill and open the quickfix list. A bang would fill without
+      opening, like `:grep` versus `:copen`, so a mapping or autocmd can
+      refresh the list without a split stealing focus, and `:cnext`/`:copen`
+      can open it later. It was left out because the initial workflow always
+      wants the list visible.
+- [ ] Version the generated `.nvim.lua` and let `bureau init` update an
+      existing one: a marker/comment with the template version, plus an
+      explicit refresh/diff so new commands reach existing repositories
+      without overwriting user edits.
+
 ## Miscellaneous
 
 - [ ] Rework the `README.md` to make it easier to understand to other people how `bureau` is meant to be used. Mention how the repo owner uses it with neovim+telescope, and how it should also work fine with vscode (ctrl-p toquickly switch between files, etc) and other code editors.
