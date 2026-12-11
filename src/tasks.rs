@@ -97,6 +97,13 @@ pub struct Node {
     pub marker: Option<State>,
     /// The bullet's text, with the leading `- [ ] ` removed.
     pub text: String,
+    /// The 1-based line the bullet was read from.
+    pub line: usize,
+    /// The 1-based byte column of the bullet's `-`.
+    ///
+    /// This is a byte column, not the tab-expanded width nesting uses: a tab
+    /// counts as its one byte, which is what an editor's `%c` expects.
+    pub column: usize,
     /// The parent's index, `None` at the top level.
     pub parent: Option<usize>,
     /// The indices of the bullets nested directly under this one.
@@ -138,6 +145,29 @@ pub enum Scope {
 pub enum SourceKind {
     Entry,
     Dossier,
+}
+
+impl SourceKind {
+    /// Whether a note of this kind has anything for `section`.
+    ///
+    /// `FINISHED` is the dossier's section: a finished task in a daily entry
+    /// has served its purpose, so entries appear in `ACTIONABLE` and `BLOCKED`
+    /// and nowhere else.
+    #[must_use]
+    pub const fn shows(self, section: Section) -> bool {
+        !matches!((self, section), (Self::Entry, Section::Finished))
+    }
+}
+
+/// One task location the quickfix view prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    /// The 1-based line in the note the task was read from.
+    pub line: usize,
+    /// The 1-based byte column of the bullet's `-`.
+    pub column: usize,
+    /// The task as the listing prints it, without indentation.
+    pub text: String,
 }
 
 impl Scope {
@@ -213,6 +243,14 @@ impl Tree {
     /// bullets are examples, not work.
     #[must_use]
     pub fn parse(content: &str) -> Self {
+        Self::parse_at(content, 1)
+    }
+
+    /// Read every bullet in `content`, whose first line is line `first`.
+    ///
+    /// `Outline::parse` splits a note at its headings and parses each block on
+    /// its own, so a block has to know the file line it starts at.
+    fn parse_at(content: &str, first: usize) -> Self {
         let mut tree = Self::default();
         // The ancestors a following bullet could still nest into, outermost
         // first, each with the indentation that opened it. Their indentation
@@ -221,7 +259,9 @@ impl Tree {
         let mut open: Vec<(usize, usize)> = Vec::new();
         let mut fence: Option<Fence> = None;
 
-        for line in content.lines() {
+        for (offset, line) in content.lines().enumerate() {
+            let number = first.saturating_add(offset);
+
             if let Some(open_fence) = fence {
                 if open_fence.closes(line) {
                     fence = None;
@@ -246,7 +286,7 @@ impl Tree {
             open.retain(|(opened, _)| *opened < indent);
             let parent = open.last().map(|(_, node)| *node);
 
-            let node = tree.push(bullet, parent);
+            let node = tree.push(bullet, parent, number);
 
             match parent {
                 Some(parent) => tree.attach(parent, node),
@@ -260,11 +300,13 @@ impl Tree {
     }
 
     /// Add a node, returning its index.
-    fn push(&mut self, bullet: Bullet, parent: Option<usize>) -> usize {
+    fn push(&mut self, bullet: Bullet, parent: Option<usize>, line: usize) -> usize {
         let index = self.nodes.len();
         self.nodes.push(Node {
             marker: bullet.marker,
             text: bullet.text,
+            line,
+            column: bullet.column,
             parent,
             children: Vec::new(),
         });
@@ -382,6 +424,55 @@ impl Tree {
         }
 
         lines
+    }
+
+    /// Every node that belongs to `section`, in document order.
+    ///
+    /// Unlike [`Self::render`], this keeps no ancestors: a line is a location
+    /// only when the section is about that task itself.
+    fn positions(&self, section: Section, scope: Scope) -> Vec<Position> {
+        let mut positions = Vec::new();
+
+        for root in &self.roots {
+            self.collect_positions(*root, section, scope, &mut positions);
+        }
+
+        positions
+    }
+
+    /// Collect the matches under `node`, skipping a subtree the section would
+    /// not walk into.
+    ///
+    /// `leads_to_a_match` is the same gate the renderer uses, so the quickfix
+    /// view cannot list a task the listing does not print: a closed subtree
+    /// under a closed task with open work is skipped whole, and so is
+    /// everything under a wait without `--all`.
+    fn collect_positions(
+        &self,
+        node: usize,
+        section: Section,
+        scope: Scope,
+        positions: &mut Vec<Position>,
+    ) {
+        if !self.leads_to_a_match(node, section, scope) {
+            return;
+        }
+
+        let Some(current) = self.nodes.get(node) else {
+            return;
+        };
+
+        if section.matches(self, node, scope) {
+            positions.push(Position {
+                line: current.line,
+                column: current.column,
+                text: plain_bullet(current),
+            });
+        }
+
+        for child in &current.children {
+            self.collect_positions(*child, section, scope, positions);
+        }
     }
 
     /// Print one node and everything under it, in document order.
@@ -555,14 +646,20 @@ impl Outline {
         let mut stack: Vec<(usize, usize)> = Vec::new();
         let mut path: Vec<usize> = Vec::new();
         let mut body = String::new();
+        let mut body_line = 1usize;
 
-        for line in content.split_inclusive('\n') {
+        for (index, line) in content.split_inclusive('\n').enumerate() {
+            let number = index.saturating_add(1);
+
             let Some((level, text)) = heading::parse(line) else {
+                if body.is_empty() {
+                    body_line = number;
+                }
                 body.push_str(line);
                 continue;
             };
 
-            outline.push_block(&mut body, &path);
+            outline.push_block(&mut body, &path, body_line);
 
             if level == 1 {
                 stack.clear();
@@ -581,23 +678,41 @@ impl Outline {
             path = stack.iter().map(|(_, index)| *index).collect();
         }
 
-        outline.push_block(&mut body, &path);
+        outline.push_block(&mut body, &path, body_line);
         outline
     }
 
     /// File the accumulated body under `path`, dropping an empty one.
-    fn push_block(&mut self, body: &mut String, path: &[usize]) {
+    fn push_block(&mut self, body: &mut String, path: &[usize], first_line: usize) {
         if body.trim().is_empty() {
             body.clear();
             return;
         }
 
-        let tree = Tree::parse(body);
+        let tree = Tree::parse_at(body, first_line);
         body.clear();
         self.blocks.push(Block {
             path: path.to_vec(),
             tree,
         });
+    }
+
+    /// Every task in `section`, in document order, as a quickfix location.
+    ///
+    /// Only the tasks that belong to the section are returned: the ancestors
+    /// that give the listing its shape are context, not jump targets. Entries
+    /// have no `FINISHED` tasks; see [`SourceKind::shows`].
+    #[must_use]
+    pub fn positions(&self, kind: SourceKind, section: Section, scope: Scope) -> Vec<Position> {
+        if !kind.shows(section) {
+            return Vec::new();
+        }
+
+        let mut positions = Vec::new();
+        for block in &self.blocks {
+            positions.extend(block.tree.positions(section, scope));
+        }
+        positions
     }
 
     /// The lines this outline prints for `section`, headings included.
@@ -682,11 +797,13 @@ impl Outline {
     }
 }
 
-/// One bullet's marker and text, as read off a line.
+/// One bullet's marker, text and position, as read off a line.
 #[derive(Debug)]
 struct Bullet {
     marker: Option<State>,
     text: String,
+    /// The 1-based byte column of the bullet's `-`.
+    column: usize,
 }
 
 /// The bullet a line is, and how far it is indented, or `None` when the line
@@ -694,7 +811,7 @@ struct Bullet {
 fn parse_line(line: &str) -> Option<(Bullet, usize)> {
     let (indent, rest) = split_indent(line);
     let tail = rest.strip_prefix('-')?;
-    let bullet = parse_bullet(tail);
+    let bullet = parse_bullet(tail, indent.len().saturating_add(1));
 
     // A dash with nothing after it is not a bullet: it has no marker and no
     // text, so it would only ever print as the empty parent of a task.
@@ -728,23 +845,25 @@ const fn next_tab_stop(column: usize) -> usize {
         .saturating_mul(TAB)
 }
 
-/// A bullet's marker and text.
+/// A bullet's marker, text and column.
 ///
 /// Any run of whitespace between the dash and the marker is accepted, so
 /// `- [x]`, `-[x]` and `-  [x]` are the same task. This is looser than
 /// `CommonMark` on purpose: a note that a stricter reader would render as a
 /// paragraph is still a task here, because the user wrote a marker on it.
-fn parse_bullet(tail: &str) -> Bullet {
+fn parse_bullet(tail: &str, column: usize) -> Bullet {
     let (_, rest) = split_indent(tail);
 
     match marker(rest) {
         Some((state, text)) => Bullet {
             marker: Some(state),
             text: bullet_text(text),
+            column,
         },
         None => Bullet {
             marker: None,
             text: rest.trim_end_matches('\n').to_owned(),
+            column,
         },
     }
 }
@@ -1682,5 +1801,127 @@ just prose
         ]);
 
         assert_eq!(Tree::parse(content).render_all(), expected);
+    }
+
+    #[test]
+    fn a_tree_keeps_the_line_and_byte_column_of_each_node() {
+        let tree = Tree::parse("- [ ] one\n  - [x] two\n");
+
+        assert_eq!(
+            tree.nodes.first().map(|node| (node.line, node.column)),
+            Some((1, 1))
+        );
+        assert_eq!(
+            tree.nodes.get(1).map(|node| (node.line, node.column)),
+            Some((2, 3))
+        );
+    }
+
+    #[test]
+    fn positions_keep_the_file_line_and_byte_column() {
+        // The blank lines, the title and the heading all consume file lines, and
+        // the block parser only sees the body, so the body's first line is what
+        // turns its local numbering back into file numbering.
+        let content = "\
+# Title
+
+- [ ] before
+## Section
+
+  - [ ] after
+";
+        let positions = Outline::parse(content).positions(
+            SourceKind::Dossier,
+            Section::Actionable,
+            Scope::Actions,
+        );
+
+        assert_eq!(
+            positions,
+            vec![
+                Position {
+                    line: 3,
+                    column: 1,
+                    text: "- [ ] before".to_owned(),
+                },
+                Position {
+                    line: 6,
+                    column: 3,
+                    text: "- [ ] after".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tab_is_one_byte_of_column_even_though_it_nests_four() {
+        let positions = Outline::parse("\t- [ ] tabbed\n").positions(
+            SourceKind::Dossier,
+            Section::Actionable,
+            Scope::Actions,
+        );
+
+        // Nesting counts the tab as four display columns; an editor's `%c`
+        // counts it as one byte, which is what the location must say.
+        assert_eq!(positions.first().map(|position| position.column), Some(2));
+    }
+
+    #[test]
+    fn positions_skip_an_ancestor_that_is_not_the_section_subject() {
+        let content = "- [x] Create tests\n  - [ ] Evil path\n";
+        let positions = Outline::parse(content).positions(
+            SourceKind::Dossier,
+            Section::Actionable,
+            Scope::Actions,
+        );
+
+        assert_eq!(
+            positions,
+            vec![Position {
+                line: 2,
+                column: 3,
+                text: "- [ ] Evil path".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn positions_skip_a_closed_subtree_under_an_excluded_closed_task() {
+        // `A` is excluded from `FINISHED` because it still has `B` open below
+        // it. The renderer does not walk through `A`, so `C` is not printed
+        // either; the quickfix view must not list it on its own.
+        let content = "- [x] A\n  - [ ] B\n  - [x] C\n";
+        let positions =
+            Outline::parse(content).positions(SourceKind::Dossier, Section::Finished, Scope::All);
+
+        assert!(positions.is_empty(), "{positions:?}");
+    }
+
+    #[test]
+    fn entries_have_no_finished_positions() {
+        let outline = Outline::parse("- [x] Done\n");
+
+        assert!(
+            outline
+                .positions(SourceKind::Entry, Section::Finished, Scope::All)
+                .is_empty()
+        );
+        assert_eq!(
+            outline
+                .positions(SourceKind::Dossier, Section::Finished, Scope::All)
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn crlf_does_not_shift_a_task_line() {
+        let positions = Outline::parse("# Title\r\n\r\n- [ ] one\r\n").positions(
+            SourceKind::Dossier,
+            Section::Actionable,
+            Scope::Actions,
+        );
+
+        assert_eq!(positions.first().map(|position| position.line), Some(3));
     }
 }
