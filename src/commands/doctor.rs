@@ -11,6 +11,7 @@ use crate::commands::paths::{DOSSIERS_DIR, ENTRIES_DIR};
 use crate::commands::sources;
 use crate::doctor::{self, EntryNote, Input, Note};
 use crate::git;
+use crate::output;
 use crate::style::{self, Palette};
 
 /// Check the notes for formatting problems.
@@ -23,9 +24,9 @@ use crate::style::{self, Palette};
 pub fn run() -> Result<ExitCode> {
     let root = git::toplevel()?;
     let palette = style::for_stdout();
-    let (output, errors) = run_in(&root, palette)?;
+    let (out, errors) = run_in(&root, palette)?;
 
-    print!("{output}");
+    output::stdout(&out)?;
     Ok(if errors {
         ExitCode::FAILURE
     } else {

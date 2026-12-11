@@ -11,6 +11,7 @@ use crate::commands::files::Files;
 use crate::commands::paths::{DOSSIERS_DIR, ENTRIES_DIR};
 use crate::commands::{selection, sources};
 use crate::git;
+use crate::output;
 use crate::report::{self, Changes, Dossier, Input};
 use crate::style::{self, Palette};
 use crate::worklog;
@@ -71,15 +72,14 @@ pub fn run(args: &ReportArgs) -> Result<()> {
 
     let differ = |requests: &[DiffRequest]| batch_diffs(&root, requests, has_head);
 
-    let (output, warnings) = run_in(&root, args, palette, today, &differ, selection::pick)?;
+    let (out, warnings) = run_in(&root, args, palette, today, &differ, selection::pick)?;
 
     let warning_palette = style::for_stderr();
     for warning in &warnings {
         eprintln!("{}", warning_palette.warning_line(warning));
     }
 
-    print!("{output}");
-    Ok(())
+    output::stdout(&out)
 }
 
 /// The rest of `run`, with the root, the colours, the differ and the picker

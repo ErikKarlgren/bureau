@@ -8,6 +8,7 @@ mod dossier;
 mod fence;
 mod git;
 mod heading;
+mod output;
 mod prompt;
 mod report;
 mod style;

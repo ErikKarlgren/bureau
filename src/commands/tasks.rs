@@ -10,6 +10,7 @@ use crate::commands::paths::ENTRIES_DIR;
 use crate::commands::selection::{self, Request};
 use crate::commands::sources;
 use crate::git;
+use crate::output;
 use crate::style::{self, Palette};
 use crate::tasks::{Outline, Scope, Section, SourceKind};
 
@@ -29,11 +30,11 @@ const NOTHING_ACTIONABLE: &str = "No actionable tasks";
 /// either way: this command only reports.
 pub fn run(args: &TasksArgs) -> Result<()> {
     let root = git::toplevel()?;
-    println!(
-        "{}",
-        run_in(&root, args, style::for_stdout(), selection::pick)?
-    );
-    Ok(())
+    let listing = run_in(&root, args, style::for_stdout(), selection::pick)?;
+
+    // The listing is assembled line by line without a final line ending, so
+    // the one the command prints is added here.
+    output::stdout(&format!("{listing}\n"))
 }
 
 /// The rest of `run`, with the repository root, the colours and the picker
@@ -192,11 +193,11 @@ fn assemble(sections: &[(Section, Vec<String>)], palette: Palette) -> String {
 
     let mut listing = blocks.join("\n\n");
 
-    // Every block ends with the newline of its last line, and `run` prints the
-    // listing with `println!`, which is what supplies the one line ending the
-    // output should have. Dropping the block's own keeps a blank line from
-    // appearing after the last task -- and keeps this path and the empty one
-    // ending the same way.
+    // Every block ends with the newline of its last line, and `run` writes the
+    // listing with `output::stdout` and supplies the one line ending the output
+    // should have. Dropping the block's own keeps a blank line from appearing
+    // after the last task -- and keeps this path and the empty one ending the
+    // same way.
     if listing.ends_with('\n') {
         listing.pop();
     }
@@ -398,8 +399,8 @@ mod tests {
 
         // The whole listing, so the gap against the rule and the gap between
         // two sections are both pinned rather than sampled. No trailing
-        // newline: `run` prints this with `println!`, and a second one would
-        // leave a blank line after the last task.
+        // newline: `run` adds the one line ending the output should have, and a
+        // second one would leave a blank line after the last task.
         assert_eq!(
             out,
             "\
