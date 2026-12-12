@@ -38,12 +38,14 @@ pub struct Input {
 }
 
 /// One day of the report, ready to print.
+///
+/// A day with no entry work and no dossier work is quiet. Quiet days are kept
+/// in the list so [`render`] can see how far a gap reaches; it collapses runs
+/// of them into one block.
 #[derive(Debug)]
 pub struct Day {
     /// The day.
     pub date: NaiveDate,
-    /// Whether the day has an entry file, whatever it holds.
-    pub has_entry: bool,
     /// The day's own notes, already rendered.
     pub entry: Vec<String>,
     /// Each dossier worked on that day, in the order it should print, with its
@@ -65,14 +67,23 @@ pub enum Changes {
 
 /// Build the report's days, oldest first.
 ///
-/// A day is in the report when it has an entry file or a dossier logged work
-/// on it. An entry that renders no bullets still makes the day -- with no work
-/// in it, which the report says out loud rather than printing a bare heading.
+/// Every day with an entry file or a dossier worklog line is present. When
+/// `fill_to` is given, every calendar day up to that date -- and never past
+/// [`Input::to`] -- is present too, so the report accounts for the whole
+/// period rather than only its busy days. A day with nothing to print is quiet;
+/// [`render`] collapses consecutive quiet days into one gap.
+///
+/// `fill_to` is `None` for a filtered report: it only looked at one dossier, so
+/// it must not claim a day had no work. In that mode quiet days are dropped,
+/// and only the days the dossier worked on remain. It is clamped to
+/// [`Input::to`] here so a caller cannot make the list extend past the report's
+/// own title.
+///
 /// Duplicate linked day headings in one dossier are merged in document order,
-/// and a dossier or a day whose worklog holds nothing to print is left out
-/// rather than given an empty heading.
+/// and a dossier whose worklog holds nothing to print is left out rather than
+/// given an empty block.
 #[must_use]
-pub fn days(input: &Input) -> Vec<Day> {
+pub fn days(input: &Input, fill_to: Option<NaiveDate>) -> Vec<Day> {
     let mut blocks: BTreeMap<NaiveDate, BTreeMap<usize, String>> = BTreeMap::new();
     for (index, dossier) in input.dossiers.iter().enumerate() {
         for (date, block) in &dossier.days {
@@ -97,10 +108,21 @@ pub fn days(input: &Input) -> Vec<Day> {
             .copied(),
     );
 
+    if let Some(fill_to) = fill_to {
+        let end = fill_to.min(input.to);
+        let mut date = input.from;
+        while date <= end {
+            dates.insert(date);
+            let Some(next) = date.succ_opt() else {
+                break;
+            };
+            date = next;
+        }
+    }
+
     let mut days = Vec::new();
     for date in dates {
         let entry_source = input.entries.get(&date);
-        let has_entry = entry_source.is_some();
         let entry = entry_source.map_or_else(Vec::new, |content| entry_lines(content));
         let linked =
             entry_source.map_or_else(Vec::new, |content| worklog::linked_dossiers(content));
@@ -123,19 +145,17 @@ pub fn days(input: &Input) -> Vec<Day> {
             })
             .collect();
 
-        // An entry day stays even when it has nothing to print: the report
-        // names it rather than dropping it. A day that exists only as an empty
-        // `### date` heading in a dossier has nothing to say and is left out.
-        if !has_entry && dossiers.is_empty() {
-            continue;
-        }
-
         days.push(Day {
             date,
-            has_entry,
             entry,
             dossiers,
         });
+    }
+
+    // A filtered report lists only the days its dossier worked on; a quiet day
+    // there would be a claim about the whole day, which it did not examine.
+    if fill_to.is_none() {
+        days.retain(|day| !is_quiet(day));
     }
 
     days
@@ -167,11 +187,17 @@ pub fn dossier_order(days: &[Day]) -> Vec<String> {
 /// empty `diffs` slice means no diff section at all, which is what `--no-diff`
 /// asks for and what a report with no dossier work produces anyway.
 ///
-/// One heading level per thing: the title names the period, a day and the diff
-/// section are `##`, and a dossier is `###` under either of them. A day carries
-/// its weekday, a filtered report names the dossier under the title, and a
-/// diff is fenced so it renders as code and wrapped in Neovim fold markers so a
-/// reader can collapse it; the fence is as long as [`fence_width`] says.
+/// One heading level per thing: the title names the period, a day, a gap and the
+/// diff section are `##`, and a dossier is `###` under either of them. A day
+/// carries its weekday, a filtered report names the dossier under the title, and
+/// a diff is fenced so it renders as code and wrapped in Neovim fold markers so
+/// a reader can collapse it; the fence is as long as [`fence_width`] says.
+///
+/// A run of consecutive quiet days -- no entry work and no dossier work -- is
+/// one `##` block. A single quiet day keeps the day heading; a longer run names
+/// both ends and the inclusive number of days, so a period with a hole reads as
+/// a calendar rather than as if the hole were never part of it. A quiet day
+/// says `(No work logged)`; a run says `(No work logged for N days)`.
 ///
 /// Blank lines group the document: two before a `##`, one before a `###`,
 /// whatever stands above -- the title alone, or the title and a scope line.
@@ -196,19 +222,43 @@ pub fn render(
         lines.push(format!("Dossier: {scope}"));
     }
 
-    for day in days {
+    let mut index = 0;
+    while let Some(day) = days.get(index) {
         lines.push(String::new());
         lines.push(String::new());
-        lines.push(palette.subheading().paint(&format!(
-            "## {} ({})",
-            day.date,
-            day.date.format("%A")
-        )));
+
+        if is_quiet(day) {
+            let mut last = index;
+            let mut end = day;
+            while let Some(next) = days.get(last.saturating_add(1)) {
+                if !is_quiet(next) {
+                    break;
+                }
+                last = last.saturating_add(1);
+                end = next;
+            }
+
+            if index == last {
+                lines.push(palette.subheading().paint(&day_heading(day.date)));
+                lines.push(String::from("(No work logged)"));
+            } else {
+                let count = last.saturating_sub(index).saturating_add(1);
+                lines.push(
+                    palette
+                        .subheading()
+                        .paint(&range_heading(day.date, end.date)),
+                );
+                lines.push(format!("(No work logged for {count} days)"));
+            }
+
+            index = last.saturating_add(1);
+            continue;
+        }
+
+        lines.push(palette.subheading().paint(&day_heading(day.date)));
 
         if !day.entry.is_empty() {
             lines.extend(day.entry.iter().cloned());
-        } else if day.has_entry && day.dossiers.is_empty() {
-            lines.push(String::from("(No work found)"));
         }
 
         for (name, body) in &day.dossiers {
@@ -216,6 +266,8 @@ pub fn render(
             lines.push(palette.dossier().paint(&format!("### {name}")));
             lines.extend(body.iter().cloned());
         }
+
+        index = index.saturating_add(1);
     }
 
     if !diffs.is_empty() {
@@ -251,6 +303,25 @@ pub fn render(
     let mut output = lines.join("\n");
     output.push('\n');
     output
+}
+
+/// Whether a day printed nothing: no entry work and no dossier work.
+const fn is_quiet(day: &Day) -> bool {
+    day.entry.is_empty() && day.dossiers.is_empty()
+}
+
+/// A day's `##` heading: the date and its weekday.
+fn day_heading(date: NaiveDate) -> String {
+    format!("## {date} ({})", date.format("%A"))
+}
+
+/// A run of quiet days as one `##` heading, inclusive at both ends.
+fn range_heading(from: NaiveDate, to: NaiveDate) -> String {
+    format!(
+        "## {from} ({}) to {to} ({})",
+        from.format("%A"),
+        to.format("%A")
+    )
 }
 
 /// The report's title: a day is named as a day, a period as a range.
@@ -372,13 +443,12 @@ fn fence_width(body: &str) -> usize {
 
 /// Whether any day has anything to print.
 ///
-/// A day can be in the report and still be empty: an entry file with no
-/// bullets and no dossier worklog is a day the report names and nothing more.
-/// This is what tells such a day apart from a period with work in it.
+/// A report's list now includes quiet days so gaps can be shown, so this is
+/// what tells such a day apart from a period with work in it. A period with no
+/// work at all is refused before [`render`] ever sees it.
 #[must_use]
 pub fn has_work(days: &[Day]) -> bool {
-    days.iter()
-        .any(|day| !day.entry.is_empty() || !day.dossiers.is_empty())
+    days.iter().any(|day| !is_quiet(day))
 }
 
 /// Why a report with no work at all is an error, worded for how it was asked.
@@ -459,9 +529,18 @@ mod tests {
     }
 
     fn input(dossiers: Vec<Dossier>, entries: &[(NaiveDate, &str)]) -> Input {
+        input_between(date(2026, 9, 1), date(2026, 9, 30), dossiers, entries)
+    }
+
+    fn input_between(
+        from: NaiveDate,
+        to: NaiveDate,
+        dossiers: Vec<Dossier>,
+        entries: &[(NaiveDate, &str)],
+    ) -> Input {
         Input {
-            from: date(2026, 9, 1),
-            to: date(2026, 9, 30),
+            from,
+            to,
             dossiers,
             entries: entries
                 .iter()
@@ -478,6 +557,16 @@ mod tests {
                 .map(|(date, block)| (*date, (*block).to_owned()))
                 .collect(),
         }
+    }
+
+    /// The days an unfiltered report prints: the whole period is filled.
+    fn filled(input: &Input) -> Vec<Day> {
+        days(input, Some(input.to))
+    }
+
+    /// The days a filtered report prints: only what was actually logged.
+    fn present(input: &Input) -> Vec<Day> {
+        days(input, None)
     }
 
     #[test]
@@ -502,7 +591,7 @@ mod tests {
             &[(first, entry)],
         );
 
-        let days = days(&built);
+        let days = present(&built);
 
         assert_eq!(days.len(), 1);
         let names: Vec<&str> = days
@@ -528,7 +617,7 @@ mod tests {
             &[],
         );
 
-        let days = days(&built);
+        let days = present(&built);
 
         let names: Vec<&str> = days
             .first()
@@ -548,7 +637,7 @@ mod tests {
             &[],
         );
 
-        let days = days(&built);
+        let days = present(&built);
 
         assert_eq!(
             days.first().unwrap().dossiers.first().unwrap().1,
@@ -573,7 +662,7 @@ mod tests {
             &[(first, entry)],
         );
 
-        let days = days(&built);
+        let days = present(&built);
         let day = days.first().unwrap();
 
         assert_eq!(day.entry, vec!["### Notes", "- [x] filed the ticket"]);
@@ -600,7 +689,7 @@ mod tests {
             &[(first, entry)],
         );
 
-        let days = days(&built);
+        let days = present(&built);
 
         assert_eq!(
             days.first().unwrap().entry,
@@ -645,7 +734,7 @@ mod tests {
         let entry = "# 2026-09-20\n\n## Notes\n- [x] a task\n\n## Worked on Tasks\n- \n";
         let built = input(vec![], &[(first, entry)]);
 
-        let days = days(&built);
+        let days = present(&built);
 
         assert_eq!(
             days.first().unwrap().entry,
@@ -659,7 +748,7 @@ mod tests {
         let entry = "# 2026-09-20\n\n## Notes\n### Sub\n- [x] a task\n";
         let built = input(vec![], &[(first, entry)]);
 
-        let days = days(&built);
+        let days = present(&built);
 
         assert_eq!(
             days.first().unwrap().entry,
@@ -690,14 +779,270 @@ mod tests {
         let first = date(2026, 9, 20);
         let built = input(vec![dossier("A", &[(first, "- did A\n")])], &[]);
 
-        let output = render(built.from, built.to, &days(&built), &[], None, Palette::OFF);
+        let output = render(
+            built.from,
+            built.to,
+            &filled(&built),
+            &[],
+            None,
+            Palette::OFF,
+        );
 
         assert!(
             output.starts_with(
-                "# Report from 2026-09-01 to 2026-09-30\n\n\n## 2026-09-20 (Sunday)\n"
+                "# Report from 2026-09-01 to 2026-09-30\n\n\n\
+                 ## 2026-09-01 (Tuesday) to 2026-09-19 (Saturday)\n\
+                 (No work logged for 19 days)\n"
             ),
             "{output:?}"
         );
+    }
+
+    #[test]
+    fn filling_covers_every_day_through_the_end_and_no_further() {
+        let built = input_between(
+            date(2026, 9, 10),
+            date(2026, 9, 12),
+            vec![dossier("A", &[(date(2026, 9, 11), "- did A\n")])],
+            &[],
+        );
+
+        let dates: Vec<NaiveDate> = filled(&built).iter().map(|day| day.date).collect();
+
+        assert_eq!(
+            dates,
+            vec![date(2026, 9, 10), date(2026, 9, 11), date(2026, 9, 12)]
+        );
+        assert_eq!(present(&built).len(), 1);
+    }
+
+    #[test]
+    fn filling_stops_at_the_fill_date() {
+        let built = input(vec![dossier("A", &[(date(2026, 9, 5), "- did A\n")])], &[]);
+
+        let dates: Vec<NaiveDate> = days(&built, Some(date(2026, 9, 10)))
+            .iter()
+            .map(|day| day.date)
+            .collect();
+
+        assert_eq!(dates.len(), 10);
+        assert_eq!(dates.first(), Some(&date(2026, 9, 1)));
+        assert_eq!(dates.last(), Some(&date(2026, 9, 10)));
+        assert!(!dates.contains(&date(2026, 9, 11)));
+    }
+
+    #[test]
+    fn a_single_quiet_day_is_named_without_a_count() {
+        let built = input_between(
+            date(2026, 9, 19),
+            date(2026, 9, 21),
+            vec![
+                dossier("A", &[(date(2026, 9, 19), "- before\n")]),
+                dossier("B", &[(date(2026, 9, 21), "- after\n")]),
+            ],
+            &[],
+        );
+
+        let output = render(
+            built.from,
+            built.to,
+            &filled(&built),
+            &[],
+            None,
+            Palette::OFF,
+        );
+
+        assert!(
+            output.contains("## 2026-09-20 (Sunday)\n(No work logged)\n"),
+            "{output}"
+        );
+        assert!(!output.contains("No work logged for"), "{output}");
+    }
+
+    #[test]
+    fn consecutive_quiet_days_are_one_range_with_an_inclusive_count() {
+        let built = input_between(
+            date(2026, 9, 10),
+            date(2026, 9, 15),
+            vec![
+                dossier("A", &[(date(2026, 9, 10), "- before\n")]),
+                dossier("B", &[(date(2026, 9, 15), "- after\n")]),
+            ],
+            &[],
+        );
+
+        let output = render(
+            built.from,
+            built.to,
+            &filled(&built),
+            &[],
+            None,
+            Palette::OFF,
+        );
+
+        assert!(
+            output.contains(
+                "## 2026-09-11 (Friday) to 2026-09-14 (Monday)\n\
+                 (No work logged for 4 days)\n"
+            ),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn a_gap_can_start_and_end_the_period() {
+        let built = input_between(
+            date(2026, 9, 18),
+            date(2026, 9, 22),
+            vec![dossier("A", &[(date(2026, 9, 20), "- did A\n")])],
+            &[],
+        );
+
+        let output = render(
+            built.from,
+            built.to,
+            &filled(&built),
+            &[],
+            None,
+            Palette::OFF,
+        );
+
+        assert!(
+            output.contains(
+                "## 2026-09-18 (Friday) to 2026-09-19 (Saturday)\n\
+                 (No work logged for 2 days)\n"
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains(
+                "## 2026-09-21 (Monday) to 2026-09-22 (Tuesday)\n\
+                 (No work logged for 2 days)\n"
+            ),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn a_gap_counts_days_across_a_year_boundary() {
+        let built = input_between(
+            date(2026, 12, 30),
+            date(2027, 1, 2),
+            vec![
+                dossier("A", &[(date(2026, 12, 30), "- before\n")]),
+                dossier("B", &[(date(2027, 1, 2), "- after\n")]),
+            ],
+            &[],
+        );
+
+        let output = render(
+            built.from,
+            built.to,
+            &filled(&built),
+            &[],
+            None,
+            Palette::OFF,
+        );
+
+        assert!(
+            output.contains(
+                "## 2026-12-31 (Thursday) to 2027-01-01 (Friday)\n\
+                 (No work logged for 2 days)\n"
+            ),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn a_gap_counts_a_leap_day() {
+        let built = input_between(
+            date(2024, 2, 27),
+            date(2024, 3, 2),
+            vec![
+                dossier("A", &[(date(2024, 2, 27), "- before\n")]),
+                dossier("B", &[(date(2024, 3, 2), "- after\n")]),
+            ],
+            &[],
+        );
+
+        let output = render(
+            built.from,
+            built.to,
+            &filled(&built),
+            &[],
+            None,
+            Palette::OFF,
+        );
+
+        assert!(
+            output.contains(
+                "## 2024-02-28 (Wednesday) to 2024-03-01 (Friday)\n\
+                 (No work logged for 3 days)\n"
+            ),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn a_quiet_entry_day_joins_the_gap_around_it() {
+        let built = input_between(
+            date(2026, 9, 19),
+            date(2026, 9, 22),
+            vec![
+                dossier("A", &[(date(2026, 9, 19), "- before\n")]),
+                dossier("B", &[(date(2026, 9, 22), "- after\n")]),
+            ],
+            &[
+                (date(2026, 9, 20), "# 2026-09-20\n\n## Notes\n- \n"),
+                (date(2026, 9, 21), "# 2026-09-21\n\n## Notes\n- \n"),
+            ],
+        );
+
+        let output = render(
+            built.from,
+            built.to,
+            &filled(&built),
+            &[],
+            None,
+            Palette::OFF,
+        );
+
+        assert!(
+            output.contains(
+                "## 2026-09-20 (Sunday) to 2026-09-21 (Monday)\n\
+                 (No work logged for 2 days)\n"
+            ),
+            "{output}"
+        );
+        assert!(!output.contains("(No work logged)\n"), "{output}");
+    }
+
+    #[test]
+    fn a_coloured_gap_hues_the_heading_and_leaves_the_marker_plain() {
+        let built = input_between(
+            date(2026, 9, 19),
+            date(2026, 9, 21),
+            vec![
+                dossier("A", &[(date(2026, 9, 19), "- before\n")]),
+                dossier("B", &[(date(2026, 9, 21), "- after\n")]),
+            ],
+            &[],
+        );
+
+        let output = render(
+            built.from,
+            built.to,
+            &filled(&built),
+            &[],
+            None,
+            Palette::ON,
+        );
+
+        assert!(
+            output.contains("\x1b[1;36m## 2026-09-20 (Sunday)\x1b[0m"),
+            "{output}"
+        );
+        assert!(output.contains("\n(No work logged)\n"), "{output}");
     }
 
     #[test]
@@ -708,7 +1053,7 @@ mod tests {
         let output = render(
             built.from,
             built.to,
-            &days(&built),
+            &present(&built),
             &[],
             Some("a::b"),
             Palette::OFF,
@@ -725,16 +1070,17 @@ mod tests {
     #[test]
     fn an_entry_alone_still_makes_a_day() {
         let first = date(2026, 9, 20);
-        let built = input(
+        let built = input_between(
+            first,
+            first,
             vec![dossier("A", &[])],
             &[(first, "# 2026-09-20\n\n## Notes\n- \n")],
         );
 
-        let days = days(&built);
+        let days = filled(&built);
 
         assert_eq!(days.len(), 1);
         assert_eq!(days.first().unwrap().date, first);
-        assert!(days.first().unwrap().has_entry);
         assert_eq!(days.first().unwrap().entry, Vec::<String>::new());
         assert_eq!(
             days.first().unwrap().dossiers,
@@ -744,24 +1090,41 @@ mod tests {
     }
 
     #[test]
-    fn a_worklog_heading_with_nothing_under_it_makes_no_day() {
-        let built = input(vec![dossier("A", &[(date(2026, 9, 20), "")])], &[]);
+    fn a_worklog_heading_with_nothing_under_it_is_a_quiet_day() {
+        let day = date(2026, 9, 20);
+        let built = input_between(day, day, vec![dossier("A", &[(day, "")])], &[]);
 
-        assert_eq!(days(&built).len(), 0);
+        let days = filled(&built);
+
+        assert_eq!(days.len(), 1);
+        assert!(days.first().unwrap().entry.is_empty());
+        assert!(days.first().unwrap().dossiers.is_empty());
+        assert!(!has_work(&days));
+    }
+
+    #[test]
+    fn a_filtered_view_drops_quiet_days() {
+        let day = date(2026, 9, 20);
+        let built = input_between(
+            day,
+            day,
+            vec![dossier("A", &[(day, "")])],
+            &[(day, "# 2026-09-20\n\n## Notes\n- \n")],
+        );
+
+        assert!(present(&built).is_empty());
     }
 
     #[test]
     fn an_entry_with_no_work_is_named_in_the_report() {
-        let built = input(
-            vec![],
-            &[(date(2026, 9, 20), "# 2026-09-20\n\n## Notes\n- \n")],
-        );
-        let days = days(&built);
+        let day = date(2026, 9, 20);
+        let built = input_between(day, day, vec![], &[(day, "# 2026-09-20\n\n## Notes\n- \n")]);
+        let days = filled(&built);
 
         let output = render(built.from, built.to, &days, &[], None, Palette::OFF);
 
         assert!(
-            output.contains("## 2026-09-20 (Sunday)\n(No work found)\n"),
+            output.contains("## 2026-09-20 (Sunday)\n(No work logged)\n"),
             "{output}"
         );
     }
@@ -770,11 +1133,11 @@ mod tests {
     fn a_worklog_day_without_an_entry_is_left_unremarked() {
         let first = date(2026, 9, 20);
         let built = input(vec![dossier("A", &[(first, "- did A\n")])], &[]);
-        let days = days(&built);
+        let days = present(&built);
 
         assert!(has_work(&days));
         let output = render(built.from, built.to, &days, &[], None, Palette::OFF);
-        assert!(!output.contains("No work found"), "{output}");
+        assert!(!output.contains("No work logged"), "{output}");
     }
 
     #[test]
@@ -816,10 +1179,12 @@ mod tests {
     }
 
     #[test]
-    fn a_period_with_no_notes_at_all_has_no_days() {
+    fn a_period_with_no_notes_at_all_has_no_work() {
         let built = input(vec![dossier("A", &[])], &[]);
+        let days = filled(&built);
 
-        assert_eq!(days(&built).len(), 0);
+        assert_eq!(days.len(), 30);
+        assert!(!has_work(&days));
     }
 
     #[test]
@@ -836,7 +1201,7 @@ mod tests {
             &[],
         );
 
-        let days = days(&built);
+        let days = present(&built);
 
         assert_eq!(days.len(), 1);
         assert_eq!(days.first().unwrap().date, date(2026, 9, 10));
@@ -854,16 +1219,18 @@ mod tests {
             &[],
         );
 
-        let days = days(&built);
+        let days = present(&built);
 
         assert_eq!(dossier_order(&days), vec!["B", "A"]);
     }
 
     #[test]
-    fn renders_the_header_the_days_and_the_diffs() {
+    fn renders_the_header_the_days_the_gaps_and_the_diffs() {
         let first = date(2026, 9, 20);
-        let built = input(vec![dossier("A", &[(first, "- did A\n")])], &[]);
-        let days = days(&built);
+        let mut built = input(vec![dossier("A", &[(first, "- did A\n")])], &[]);
+        built.from = date(2026, 9, 19);
+        built.to = date(2026, 9, 21);
+        let days = filled(&built);
         let diffs = vec![(
             "A".to_owned(),
             Changes::Diff("diff --git a/dossiers/A.md b/dossiers/A.md\n@@ -1 +1 @@\n".to_owned()),
@@ -872,13 +1239,21 @@ mod tests {
         assert_eq!(
             render(built.from, built.to, &days, &diffs, None, Palette::OFF),
             "\
-# Report from 2026-09-01 to 2026-09-30
+# Report from 2026-09-19 to 2026-09-21
+
+
+## 2026-09-19 (Saturday)
+(No work logged)
 
 
 ## 2026-09-20 (Sunday)
 
 ### A
 - did A
+
+
+## 2026-09-21 (Monday)
+(No work logged)
 
 
 ## Git diff
@@ -907,7 +1282,7 @@ diff --git a/dossiers/A.md b/dossiers/A.md
     #[test]
     fn a_diffs_own_fence_line_stays_inside_the_block() {
         let built = input(vec![dossier("A", &[(date(2026, 9, 20), "- did A\n")])], &[]);
-        let days = days(&built);
+        let days = present(&built);
         let body = String::from("diff --git a/A.md b/A.md\n@@ -1,3 +1,3 @@\n ```\n-old\n+new\n");
         let diffs = vec![("A".to_owned(), Changes::Diff(body))];
 
@@ -920,7 +1295,7 @@ diff --git a/dossiers/A.md b/dossiers/A.md
     #[test]
     fn a_dossier_with_no_changes_says_so_under_its_heading() {
         let built = input(vec![dossier("A", &[(date(2026, 9, 20), "- did A\n")])], &[]);
-        let days = days(&built);
+        let days = present(&built);
         let diffs = vec![("A".to_owned(), Changes::None)];
 
         let output = render(built.from, built.to, &days, &diffs, None, Palette::OFF);
@@ -935,7 +1310,7 @@ diff --git a/dossiers/A.md b/dossiers/A.md
     #[test]
     fn an_unreadable_diff_is_never_reported_as_no_changes() {
         let built = input(vec![dossier("A", &[(date(2026, 9, 20), "- did A\n")])], &[]);
-        let days = days(&built);
+        let days = present(&built);
         let diffs = vec![("A".to_owned(), Changes::Unavailable)];
 
         let output = render(built.from, built.to, &days, &diffs, None, Palette::OFF);
@@ -951,7 +1326,7 @@ diff --git a/dossiers/A.md b/dossiers/A.md
     #[test]
     fn an_empty_diff_list_prints_no_section_heading() {
         let built = input(vec![dossier("A", &[(date(2026, 9, 20), "- did A\n")])], &[]);
-        let days = days(&built);
+        let days = present(&built);
 
         let output = render(built.from, built.to, &days, &[], None, Palette::OFF);
 
@@ -967,7 +1342,14 @@ diff --git a/dossiers/A.md b/dossiers/A.md
             &[(first, entry)],
         );
 
-        let output = render(built.from, built.to, &days(&built), &[], None, Palette::OFF);
+        let output = render(
+            built.from,
+            built.to,
+            &present(&built),
+            &[],
+            None,
+            Palette::OFF,
+        );
 
         assert!(!output.contains('\r'), "{output:?}");
     }
@@ -979,7 +1361,7 @@ diff --git a/dossiers/A.md b/dossiers/A.md
             vec![dossier("A", &[(first, "- [ ] todo\n- [?] waiting\n")])],
             &[],
         );
-        let days = days(&built);
+        let days = present(&built);
         let diffs = vec![(
             "A".to_owned(),
             Changes::Diff("diff --git a/A.md b/A.md\n@@ -1 +1 @@\n".to_owned()),
@@ -1016,7 +1398,7 @@ diff --git a/dossiers/A.md b/dossiers/A.md
             vec![dossier("A", &[(date(2026, 9, 20), "- [ ] todo\n")])],
             &[],
         );
-        let days = days(&built);
+        let days = present(&built);
         let diffs = vec![("A".to_owned(), Changes::None)];
 
         let output = render(built.from, built.to, &days, &diffs, None, Palette::OFF);

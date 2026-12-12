@@ -141,14 +141,15 @@ examples live in [`docs/subcommands/tasks.md`](docs/subcommands/tasks.md).
 
 `bureau report [<date>] [--from <date>] [--to <date>] [--no-diff] [--filter <pattern>] [--menu]`
 prints the work in a period: each day's entry notes and the dossier worklogs
-logged that day, oldest first, followed by the `git diff` of each dossier the
-period touched. `<date>` is one day in plain English or `YYYY-MM-DD`; `--from`
-and `--to` are an inclusive range with `--to` defaulting to today, and
-`--filter` narrows the report to one dossier. The report never writes anything,
-prints plain text on stdout, and is meant to be piped into a file or an LLM —
-`--no-diff` leaves it as the daily work alone, and warnings go to stderr.
-Sealed dossiers are still included: a seal hides a dossier from `tasks`, not
-from history. The exact rules live in
+logged that day, oldest first, with days that have no work named as gaps and
+runs of them collapsed into one range, followed by the `git diff` of each
+dossier the period touched. `<date>` is one day in plain English or
+`YYYY-MM-DD`; `--from` and `--to` are an inclusive range with `--to` defaulting
+to today, and `--filter` narrows the report to one dossier. The report never
+writes anything, prints plain text on stdout, and is meant to be piped into a
+file or an LLM — `--no-diff` leaves it as the daily work alone, and warnings go
+to stderr. Sealed dossiers are still included: a seal hides a dossier from
+`tasks`, not from history. The exact rules live in
 [`docs/subcommands/report.md`](docs/subcommands/report.md).
 
 `bureau doctor` checks the notes for formatting problems: broken relative links,

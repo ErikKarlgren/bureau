@@ -42,6 +42,10 @@
 - [ ] `bureau report --brief`: one line per day, for a standup or a CV, with the
       full report left as the appendix. Also `--group dossier`, a dossier-major
       view that matches the diff half's order.
+- [ ] `bureau report` workday view: weekends and holidays are ordinary quiet
+      days, so a long period shows them as gaps. An opt-in `--workdays` or a
+      small calendar file would let a report skip them without bureau guessing
+      anyone's working week. Keep the full calendar as the default.
 - [ ] `bureau report --filter`/`--menu`: a report about one dossier repeats that
       dossier's name three times -- once in the scope line under the title, once
       as the `###` heading in the daily work, once as the `###` heading in the

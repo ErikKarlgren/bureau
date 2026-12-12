@@ -132,17 +132,23 @@ vocabulary ever outgrows a closed grammar.
 
 ## Period model: worklog dates own the period
 
-The period is a set of **calendar days**. A day is in the report when
+The period is a set of **calendar days**. For an unfiltered report, every day
+from `--from` through `--to` is accounted for, up to today: a day is never
+invented after today, because it cannot yet be said to have no work. A day's
+**work** is what it renders: the entry's bullets, or the `###` blocks of the
+dossiers that logged work that day.
 
-- a dossier's `## Worklog` has a
-  `### [<date>](<../entries/<date>.md>)` heading in the period whose block holds
-  at least one line, or
-- that day has an entry file.
+A day with nothing to render is **quiet**: no entry bullets and no dossier
+worklog lines. An entry holding only prose, or only an empty heading, is quiet;
+so is an empty `### [<date>](<../entries/<date>.md>)` heading. A run of quiet
+days is shown as a gap, so the report reads as a calendar rather than silently
+compressing time. One quiet day prints its day heading and `(No work logged)`.
+Two or more print one heading, `## <first> (<weekday>) to <last> (<weekday>)`,
+and `(No work logged for <n> days)`, where `n` counts both endpoints.
 
-A day's **work** is what it renders: the entry's bullets, or the `###` blocks of
-the dossiers that logged work that day. A day can be in the report and have no
-work -- an entry holding nothing but prose, or nothing at all -- and the report
-names that case rather than dropping the day.
+A day whose entry renders nothing and a day with no entry at all are both quiet
+and join the same gap: the report is about work, not about which file exists.
+`bureau doctor` is where a missing or empty entry is reported.
 
 The dossier worklog can be a day's only source. `bureau worklog --date <date>`
 creates the day's entry when it is missing, so a day that was logged through the
@@ -150,11 +156,12 @@ tool always has one to inspect; but a worklog written by hand with linked day
 headings, or one whose entry was deleted afterwards, still reports on its own,
 and is never an error about a missing entry.
 
-An entry that renders nothing still makes the day. In a period that has work in
-it, such a day prints its heading followed by `(No work found)` rather than a
-bare heading. A day whose only trace is an empty
-`### [<date>](<../entries/<date>.md>)` heading -- no entry, no worklog lines --
-is left out entirely.
+A `--filter`ed report is the exception: it only looked at one dossier, so it
+cannot say the day held no work. It leaves gaps out and lists only the days
+that dossier logged work on.
+
+If `--to` is in the future, the title still names the requested range, but the
+body stops at today. A future day is not a gap; it simply has not happened.
 
 Git time does not define the period. This matters because
 `bureau worklog --date` exists precisely to **backfill**: a line dated three
@@ -200,7 +207,11 @@ records the logical day. **Bureau never backdates a commit.**
 
 
 ## 2026-09-22 (Tuesday)
-(No work found)
+(No work logged)
+
+
+## 2026-09-23 (Wednesday) to 2026-10-01 (Thursday)
+(No work logged for 9 days)
 
 
 ## Git diff
@@ -254,15 +265,16 @@ Shape rules:
   is the name the dossier writes at the top of its own file rather than the one
   its file name had to take: a dossier called `a::b` lives in `a_b.md` and is
   named `a::b` here. A dossier with no `# ` title falls back to its file stem.
-- One heading level per thing: the title is the only `#`, a day and the diff
-  section are `##`, and a dossier is `###` under either of them. A day heading
-  carries its weekday, `## 2027-01-02 (Monday)`, so a reader does not have to
-  work it out.
+- One heading level per thing: the title is the only `#`, a day, a gap and the
+  diff section are `##`, and a dossier is `###` under a day or the diff. A day
+  heading carries its weekday, `## 2027-01-02 (Monday)`, and a gap heading
+  carries both endpoints' weekdays, so a reader does not have to work them out.
 - A heading is followed immediately by its content. Two blank lines precede a
-  `##` and one precedes a `###`, which groups a day and its dossiers into one
-  block while keeping consecutive days apart. That holds for the first day too,
-  whether the title is alone above it or a scope line stands between.
-- **Days ascending**, oldest first.
+  `##` -- a day, a gap, or `## Git diff` -- and one precedes a `###`, which
+  groups a day and its dossiers into one block while keeping consecutive blocks
+  apart. That holds for the first block too, whether the title is alone above it
+  or a scope line stands between.
+- **Days ascending**, oldest first, with a gap in the position its days occupy.
 - Under a day: the day's **entry content first** (its own sections, see below),
   then one `### <dossier>` block per dossier that has a worklog line on that
   day.
@@ -272,10 +284,10 @@ Shape rules:
   ascending. A day with no entry file at all (a backfilled worklog) is
   name ascending throughout. This reproduces a chronological-ish order without
   inventing a second authority.
-- A day with no worklog lines and no entry file is not in the report at all. A
-  day whose entry renders nothing prints its heading and then `(No work found)`.
-  The note is entry-only: a day that is in the report for its dossier worklogs
-  alone never carries it.
+- A quiet day (no entry work, no dossier work) is part of a gap, not dropped.
+  One quiet day prints its heading and `(No work logged)`; two or more print
+  one range heading and `(No work logged for <n> days)`, counting both ends.
+  A filtered report has no gaps: it only looked at one dossier.
 - `## Git diff` is last, so `--no-diff` leaves a complete, self-contained daily
   document. Its blocks follow **first appearance in the period** (the order the
   dossiers first show up among the days), ties broken by name.
@@ -301,8 +313,8 @@ in the report, which is what tells a note from a task reference.
   and the `###` blocks carry the dossiers themselves.
 - A heading prints only when work sits under it, directly or in a subsection of
   its own. A section left empty is dropped rather than printed as an empty
-  heading, which is what keeps a template entry with nothing in it down to the
-  `(No work found)` note.
+  heading, which is what keeps a template entry with nothing in it from
+  printing a heading; the day joins a quiet gap instead.
 
 Non-bullet prose inside an entry is still out of scope: only headings and
 bullets survive. The dossier template and every entry seen so far are bullet
@@ -402,8 +414,8 @@ which is why only the fence is computed.
 
 "Deterministic" is the goal, stated precisely: **the same repository state plus
 the same arguments produce byte-identical output.** The only time-dependent
-input is "today" when `--from`/`--to` are relative, and the resolved dates are
-printed. To keep that true:
+input is "today": it resolves relative dates, and it is where gap filling stops
+when `--to` is in the future. The resolved dates are printed. To keep that true:
 
 - no colour unless a terminal asked for it, and none in a pipe; no
   locale-dependent collation, no hash-map iteration order;
@@ -436,9 +448,16 @@ printed. To keep that true:
   work` when there are entries but nothing in them. A `--filter`ed report says
   `no work in <date>` / `no work in the period <from> to <to>`, because it
   never reads entries. A one-day period is named as a day even when it was
-  asked for with `--from`/`--to`.
-- **A period with some work in it:** its workless entry days are printed with
-  `(No work found)`, not dropped and not an error.
+  asked for with `--from`/`--to`. Filling does not change this: a period with
+  only quiet days is still an error, not a long gap.
+- **A period with some work in it:** its quiet days are gaps. Leading and
+  trailing quiet days are included, and a run of them is one range block. A
+  quiet day with an entry file and one with no entry file join the same gap.
+- **A future day:** never filled. If `--to` is in the future, the body stops at
+  today; the title still names the requested range. A future day with a note of
+  its own still prints, because it is present.
+- **Weekends and holidays:** ordinary calendar days. The report does not guess
+  anyone's working week; a workday calendar would be an opt-in later.
 - **`--no-diff`:** the `## Git diff` heading is not printed at all
   (not an empty heading).
 
@@ -458,10 +477,10 @@ written -- marker, prose and all.
 | Line | Drawn in |
 |---|---|
 | `# Report …` title | bold magenta |
-| `## <date>`, `## Git diff` | bold cyan |
+| `## <date>`, `## <first> to <last>`, `## Git diff` | bold cyan |
 | `### <dossier>`, in either half | bold blue |
 | `{{{ git diff`, `}}}`, and the backtick fence | dim |
-| every bullet, `(No work found)`, `(No git changes were found)`, `(Git changes could not be read)` | plain |
+| every bullet, `(No work logged)`, `(No work logged for <n> days)`, `(No git changes were found)`, `(Git changes could not be read)` | plain |
 | diff body | git's own colours, see below |
 
 A dossier heading takes the same hue in both halves, which is the point: the
@@ -497,9 +516,9 @@ IO at the edge in `commands/report.rs`.
 
 | File | Change |
 |---|---|
-| `src/report.rs` | The `Input`/`Day` model, grouping, ordering and rendering: pure functions over `&str`, in the style of `src/tasks.rs`. `days` is colour-free; `render` takes the palette and paints only the structure. |
+| `src/report.rs` | The `Input`/`Day` model, grouping, the quiet-day runs and rendering: pure functions over `&str`, in the style of `src/tasks.rs`. `days` builds the period and fills it when asked; `render` takes the palette and paints only the structure. |
 | `src/date.rs` | `parse` and `range`: the plain-English grammar and the calendar arithmetic, shared by report and `worklog --date`. |
-| `src/commands/report.rs` | Repository root, source discovery (sealed included), entries, the injected differ and picker, printing. The `run`/`run_in` split from `commands/tasks.rs`. |
+| `src/commands/report.rs` | Repository root, source discovery (sealed included), entries, the fill policy (unfiltered only, up to today), the injected differ and picker, printing. The `run`/`run_in` split from `commands/tasks.rs`. |
 | `src/git.rs` | `version`/`follows_renames`, `has_head`, `last_commit`, `empty_tree` and the pinned `diff`. |
 | `src/cli.rs` | `Command::Report(ReportArgs)`. |
 | `src/commands/mod.rs` | One `match` arm. |
@@ -519,19 +538,23 @@ Pure (`src/report.rs`, `src/date.rs`):
   included, `--no-diff`, the fold markers, the computed fence (a diff holding a
   fence line of its own keeps it inside the block), the first-appearance order
   of the diff blocks, and CRLF.
+- The period fill: every date through the fill date and nothing past it, a
+  single quiet day without a count, a run with an inclusive count, leading and
+  trailing gaps, a count across a year boundary, entry-backed quiet days
+  joining a gap, and no fill for a filtered report.
 - The entry extractor: its sections demoted one level, a nested section keeping
   its parent, an empty section dropped, the `# <date>` title and the
   `## Worked on Dossiers` index dropped, and no `\r` reaching the output.
-- The day heading's weekday, two blank lines before every `##` (the first day
-  and a filtered report's day included), the scope line's presence
+- The day and gap headings' weekdays, two blank lines before every `##` (the
+  first block and a filtered report's day included), the scope line's presence
   when filtered and absence when not, and a dossier named by its own title
   with the file stem as the fallback.
 - Colour: a terminal run hues the title, the `##` headings, the dossier
-  headings and the scaffolding around each diff, and leaves every bullet, note
-  and diff body alone; `Palette::OFF` (a pipe, `NO_COLOR`, `TERM=dumb`) prints
-  byte-for-byte the plain report, with no escape anywhere in it. The diff body
-  is passed through exactly as git emits it, so with colour on it carries git's
-  red and green and with colour off it carries none.
+  headings and the scaffolding around each diff, and leaves every bullet, note,
+  gap marker and diff body alone; `Palette::OFF` (a pipe, `NO_COLOR`,
+  `TERM=dumb`) prints byte-for-byte the plain report, with no escape anywhere
+  in it. The diff body is passed through exactly as git emits it, so with
+  colour on it carries git's red and green and with colour off it carries none.
 - A fixture's **full report**, compared byte for byte. This is the format
   regression test, the counterpart of `tasks`' worked example.
 
@@ -541,10 +564,11 @@ Command (`src/commands/report.rs`):
   no entry file, and entry files holding no work. Also that a one-day
   `--from`/`--to` period is named as a day, and that a `--filter`ed report
   keeps the `no work` wording.
-- A worklog day with no entry reports on its own; a workless entry prints the
-  note beside a day that has work; a worklog heading with nothing under it
-  makes no day at all. A missing `entries/` or `dossiers/` directory is not an
-  error.
+- A worklog day with no entry reports on its own; a workless entry and a
+  worklog heading with nothing under it are quiet and join a gap. An unfiltered
+  report fills holes and the leading/trailing days; a filtered report does not
+  fill; filling stops at today. A missing `entries/` or `dossiers/` directory
+  is not an error.
 - The differ is **injected into `run_in`**, the way the picker and the prompt
   are, so command tests supply placeholders instead of calling git and do not
   depend on the installed git version. Useful fakes, as plain closures: one
@@ -569,4 +593,8 @@ Command (`src/commands/report.rs`):
 - No statistics ("18 of 20 done"), no sealing, no writing, no task ticking.
 - No natural-language parsing beyond the documented grammar.
 - No uncommitted working-tree diff.
+- No workday calendar: weekends and holidays are ordinary calendar days with no
+  work logged. An opt-in workday view is a later feature.
+- No per-dossier gap view for `--filter`: a filtered report lists the days the
+  dossier was touched and says nothing about the days it was not.
 - No `--stat`/size caps yet; see how a real report looks with real data first.
