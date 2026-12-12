@@ -147,11 +147,12 @@ dossier the period touched. `<date>` is one day in plain English or
 `YYYY-MM-DD`; `--from` and `--to` are an inclusive range with `--to` defaulting
 to today, and `--filter` narrows the report to one dossier. A filtered report
 keeps the same calendar, with each gap scoped to that dossier. A period with no
-work prints its gaps rather than failing; a period that starts after today is
-an error. The report never writes anything, prints plain text on stdout, and is
-meant to be piped into a file or an LLM — `--no-diff` leaves it as the daily
-work alone, and warnings go to stderr. Sealed dossiers are still included: a
-seal hides a dossier from `tasks`, not from history. The exact rules live in
+work prints its gaps rather than failing; a repository with no tracked dossiers
+or entries is an error. A period that starts after today is an error. The report
+never writes anything, prints plain text on stdout, and is meant to be piped
+into a file or an LLM — `--no-diff` leaves it as the daily work alone, and
+warnings go to stderr. Sealed dossiers are still included: a seal hides a
+dossier from `tasks`, not from history. The exact rules live in
 [`docs/subcommands/report.md`](docs/subcommands/report.md).
 
 `bureau doctor` checks the notes for formatting problems: broken relative links,

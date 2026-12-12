@@ -54,13 +54,14 @@ type DiffSection = (Vec<(String, Changes)>, Vec<String>);
 ///
 /// # Errors
 ///
-/// Fails when the repository root cannot be found, when a date cannot be read,
-/// when the period starts after today, when the filter matches nothing, or when
-/// the picker is cancelled.
+/// Fails when the repository root cannot be found, when it tracks no dossiers
+/// or entries, when a date cannot be read, when the filter matches nothing, or
+/// when the picker is cancelled.
 pub fn run(args: &ReportArgs) -> Result<()> {
     let root = git::toplevel()?;
     let today = Local::now().date_naive();
     let palette = style::for_stdout();
+    let notes_tracked = git::has_tracked_markdown(&root, &[DOSSIERS_DIR, ENTRIES_DIR])?;
 
     // A report with no diff section touches no commit and no tree, so the
     // repository is not read at all: no HEAD check, no empty tree, no walk.
@@ -72,7 +73,15 @@ pub fn run(args: &ReportArgs) -> Result<()> {
 
     let differ = |requests: &[DiffRequest]| batch_diffs(&root, requests, has_head);
 
-    let (out, warnings) = run_in(&root, args, palette, today, &differ, selection::pick)?;
+    let (out, warnings) = run_in(
+        &root,
+        args,
+        palette,
+        today,
+        notes_tracked,
+        &differ,
+        selection::pick,
+    )?;
 
     let warning_palette = style::for_stderr();
     for warning in &warnings {
@@ -89,9 +98,14 @@ fn run_in(
     args: &ReportArgs,
     palette: Palette,
     today: NaiveDate,
+    notes_tracked: bool,
     differ: &Differ<'_>,
     picker: impl Fn(&[PathBuf]) -> Result<PathBuf>,
 ) -> Result<(String, Vec<String>)> {
+    if !notes_tracked {
+        bail!("no tracked dossiers or entries found; add them to git before reporting");
+    }
+
     let (from, to) = crate::date::range(
         args.date.as_deref(),
         args.from.as_deref(),
@@ -587,6 +601,7 @@ mod tests {
             &args(),
             Palette::OFF,
             today(),
+            true,
             &named,
             no_picker,
         )
@@ -622,6 +637,7 @@ mod tests {
             &args(),
             Palette::OFF,
             today(),
+            true,
             &named,
             no_picker,
         )
@@ -647,6 +663,7 @@ mod tests {
             &args,
             Palette::OFF,
             today(),
+            true,
             &differ,
             no_picker,
         )
@@ -668,6 +685,7 @@ mod tests {
             &args(),
             Palette::OFF,
             today(),
+            true,
             &differ,
             no_picker,
         )
@@ -696,6 +714,7 @@ mod tests {
             &args(),
             Palette::OFF,
             today(),
+            true,
             &differ,
             no_picker,
         )
@@ -717,6 +736,7 @@ mod tests {
             args,
             Palette::OFF,
             today(),
+            true,
             &named,
             no_picker,
         )
@@ -741,6 +761,34 @@ mod tests {
             "{output}"
         );
         assert!(!output.contains("## Git diff"), "{output}");
+    }
+
+    #[test]
+    fn a_repository_without_tracked_notes_is_an_error() {
+        let scratch = Scratch::new("report-untracked-notes").unwrap();
+        scratch
+            .write("dossiers/A.md", "# A\n\n## Worklog\n")
+            .unwrap();
+
+        // The real run derives this from git; the flag is the seam, like the
+        // differ and the picker.
+        let error = run_in(
+            scratch.path(),
+            &args(),
+            Palette::OFF,
+            today(),
+            false,
+            &named,
+            no_picker,
+        )
+        .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("no tracked dossiers or entries found"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -790,6 +838,7 @@ mod tests {
             &args,
             Palette::OFF,
             date(2026, 9, 30),
+            true,
             &named,
             no_picker,
         )
@@ -816,6 +865,7 @@ mod tests {
             &args,
             Palette::OFF,
             date(2026, 9, 30),
+            true,
             &named,
             no_picker,
         )
@@ -914,6 +964,7 @@ mod tests {
             &args,
             Palette::OFF,
             date(2026, 11, 12),
+            true,
             &named,
             no_picker,
         )
@@ -981,6 +1032,7 @@ mod tests {
             &args,
             Palette::OFF,
             date(2026, 9, 10),
+            true,
             &named,
             no_picker,
         )
@@ -1047,6 +1099,7 @@ mod tests {
             &args,
             Palette::OFF,
             today(),
+            true,
             &named,
             no_picker,
         )
@@ -1094,8 +1147,16 @@ mod tests {
         let mut args = args();
         args.menu = true;
 
-        let (output, _) =
-            run_in(scratch.path(), &args, Palette::OFF, today(), &named, picker).unwrap();
+        let (output, _) = run_in(
+            scratch.path(),
+            &args,
+            Palette::OFF,
+            today(),
+            true,
+            &named,
+            picker,
+        )
+        .unwrap();
 
         assert!(output.contains("### B"), "{output}");
         assert!(!output.contains("### A"), "{output}");
@@ -1114,6 +1175,7 @@ mod tests {
             &args,
             Palette::OFF,
             today(),
+            true,
             &named,
             no_picker,
         )
