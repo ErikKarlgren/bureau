@@ -141,6 +141,16 @@ pub(super) struct Bullet {
     pub(super) text: String,
 }
 
+impl Bullet {
+    /// Whether the list marker touches its text, as in `-task` or `1.task`.
+    ///
+    /// A Markdown reader shows those lines as prose: a list marker has to be
+    /// followed by whitespace or the end of the line.
+    pub(super) fn is_tight(&self) -> bool {
+        !self.text.is_empty() && !self.text.starts_with(char::is_whitespace)
+    }
+}
+
 /// The list marker a bullet uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BulletMarker {
@@ -330,10 +340,6 @@ fn parse_bullet(line: &str, number: usize) -> Option<Bullet> {
     let column = indent.len().saturating_add(1);
 
     let (marker, prefix, text) = if let Some(after) = rest.strip_prefix('-') {
-        let starts_task = after.trim_start().starts_with('[');
-        if !after.is_empty() && !after.starts_with(char::is_whitespace) && !starts_task {
-            return None;
-        }
         (BulletMarker::Dash, "-", after)
     } else if let Some(after) = rest.strip_prefix('*') {
         if !after.is_empty() && !after.starts_with(char::is_whitespace) {

@@ -325,7 +325,7 @@ mod tests {
         scratch
             .write(
                 "dossiers/1 - numbered.md",
-                "## Worklog\n1. [ ] numbered\n2.[x] done\n",
+                "## Worklog\n1. [ ] numbered\n2. [x] done\n",
             )
             .unwrap();
 
@@ -333,6 +333,29 @@ mod tests {
 
         assert!(output.contains("No formatting issues found"), "{output}");
         assert!(!output.contains("task marker on a bullet"), "{output}");
+        assert!(!errors);
+    }
+
+    #[test]
+    fn tight_list_markers_warn_about_the_missing_space() {
+        let scratch = Scratch::new("doctor-tight-markers").unwrap();
+        scratch
+            .write(
+                "dossiers/1 - tight.md",
+                "## Worklog\n-message\n1.message\n-[x] done\n1.[ ] task\n- [ ] spaced\n1.5 million\n",
+            )
+            .unwrap();
+
+        let (output, errors) = run_plain(&scratch);
+
+        assert_eq!(
+            output
+                .matches("Warning: list marker is missing its space")
+                .count(),
+            4,
+            "{output}"
+        );
+        assert!(!output.contains("1.5 million"), "{output}");
         assert!(!errors);
     }
 

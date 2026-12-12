@@ -110,15 +110,19 @@ pub(super) fn entry_links(document: &Document, section: &Heading) -> Vec<String>
 /// The dossier links in an entry section that the other commands would see.
 ///
 /// `worklog::linked_dossiers` only reads `- ` bullets, so an entry link on a
-/// `*` bullet or a prose line is not part of the day's index. Doctor has to
-/// use the same rule or its two cross-link directions disagree with `report`.
+/// `*` bullet, a tight `-link` line or a prose line is not part of the day's
+/// index. Doctor has to use the same rule or its two cross-link directions
+/// disagree with `report`.
 pub(super) fn entry_dossier_links<'a>(document: &'a Document, section: &Heading) -> Vec<&'a Link> {
     let end = document.section_end(section);
     let bullet_lines: HashSet<usize> = document
         .bullets()
         .iter()
         .filter(|bullet| {
-            bullet.marker == BulletMarker::Dash && bullet.line > section.line && bullet.line < end
+            bullet.marker == BulletMarker::Dash
+                && !bullet.is_tight()
+                && bullet.line > section.line
+                && bullet.line < end
         })
         .map(|bullet| bullet.line)
         .collect();

@@ -103,6 +103,9 @@ Numbered list items are tasks too, and keep their numbers as written:
   2. [ ] Tickets
 ```
 
+A marker written without its space (`-task`, `1.task`) is still read, but
+`bureau doctor` warns about it: a Markdown reader shows those lines as text.
+
 Tasks can be put inside other tasks in a hierarchical fashion, like this:
 ```markdown
 - [.] Refactor billing system

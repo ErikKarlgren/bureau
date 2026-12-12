@@ -158,6 +158,12 @@ Links are checked in every note, dossiers and entries alike:
   worklog/entry checks, so doctor reports the collision instead of silently
   choosing one.
 
+### List markers
+
+- **Missing space after a list marker** (warning): `-task`, `1.task`, `-[x]`,
+  `1.[x]` and similar. `bureau tasks` reads them anyway, but a Markdown reader
+  shows them as text, so add a space: `- task`, `1. [x]`.
+
 ### Tasks
 
 - **Empty task** (warning): a task with no text, such as `- [ ] ` or `1. [ ]`.

@@ -133,6 +133,23 @@ fn check_fence(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
 
 fn check_tasks(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
     for bullet in note.document.bullets() {
+        if matches!(bullet.marker, BulletMarker::Dash | BulletMarker::Ordered) && bullet.is_tight()
+        {
+            let prefix = &bullet.prefix;
+            findings.push(
+                Finding::new(
+                    note.path,
+                    bullet.line,
+                    Severity::Warning,
+                    Check::ListSpacing,
+                    format!(
+                        "list marker is missing its space; a Markdown reader shows this as text. Add a space after '{prefix}'"
+                    ),
+                )
+                .at_column(bullet.column),
+            );
+        }
+
         match bullet.marker {
             // A dash and a number are the two list markers `bureau tasks`
             // reads, so their task markers are checked the same way.

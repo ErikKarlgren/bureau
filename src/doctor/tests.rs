@@ -115,7 +115,7 @@ fn numbered_tasks_are_checked_like_dash_tasks() {
     let input = Input {
         dossiers: vec![note(
             "dossiers/a.md",
-            "## Worklog\n1. [ ] \n2. [X] maybe\n3.[ ] tight\n",
+            "## Worklog\n1. [ ] \n2. [X] maybe\n3. [ ] tight\n",
         )],
         entries: Vec::new(),
     };
@@ -139,6 +139,41 @@ fn numbered_tasks_are_checked_like_dash_tasks() {
         messages(&found)
             .iter()
             .all(|message| !message.contains("'*' or '+'")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn tight_list_markers_are_spacing_warnings() {
+    let input = Input {
+        dossiers: vec![note(
+            "dossiers/a.md",
+            "## Worklog\n-message\n1.message\n-[x] done\n1.[ ] task\n- [ ] fine\n1. [ ] also fine\n1.5 million\n1.2.3 notes\n",
+        )],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[]);
+
+    // The four tight bullets warn; the four spaced or decimal lines do not.
+    assert_eq!(found.len(), 4, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|finding| finding.severity == Severity::Warning
+                && finding.message.contains("missing its space")),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|finding| finding.message.contains("after '-'")),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|finding| finding.message.contains("after '1.'")),
         "{found:?}"
     );
 }

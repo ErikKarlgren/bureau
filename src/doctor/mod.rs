@@ -69,6 +69,7 @@ pub enum Check {
     EmptyTask,
     TaskMarker,
     TaskBullet,
+    ListSpacing,
     Link,
     WorklogDay,
     CrossLink,
