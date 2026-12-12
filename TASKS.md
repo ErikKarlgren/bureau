@@ -42,6 +42,10 @@
 - [ ] `bureau report --brief`: one line per day, for a standup or a CV, with the
       full report left as the appendix. Also `--group dossier`, a dossier-major
       view that matches the diff half's order.
+- [ ] `bureau report` workday view: weekends and holidays are ordinary quiet
+      days, so a long period shows them as gaps. An opt-in `--workdays` or a
+      small calendar file would let a report skip them without bureau guessing
+      anyone's working week. Keep the full calendar as the default.
 - [ ] `bureau report --filter`/`--menu`: a report about one dossier repeats that
       dossier's name three times -- once in the scope line under the title, once
       as the `###` heading in the daily work, once as the `###` heading in the
@@ -86,6 +90,9 @@
 ## doctor
 
 - [ ] `bureau doctor` follow-ups:
+      - Warn on every broken link to a local file, in every note. Doctor
+        checks inline links today; audit reference links and any other link
+        form so no local target can go unchecked.
       - `--strict`, so warnings can fail a CI or pre-commit run.
       - An ignore/suppression mechanism, before the rule set grows further.
       - Revisit the missing `## Worked on Dossiers` warning: it is currently

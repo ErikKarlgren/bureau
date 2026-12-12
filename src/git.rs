@@ -366,6 +366,38 @@ pub fn has_head(root: &Path) -> Result<bool> {
     Ok(head(root)?.is_some())
 }
 
+/// Whether the repository tracks at least one `.md` file directly under any of
+/// `directories`.
+///
+/// A report is about the notes git knows. An untracked dossier or entry has no
+/// history to diff, and a repository with nothing tracked under the notes
+/// directories is not a notes repository, even if files happen to sit in the
+/// working tree.
+///
+/// # Errors
+///
+/// Fails when `git` cannot be run, or when `git ls-files` fails.
+pub fn has_tracked_markdown(root: &Path, directories: &[&str]) -> Result<bool> {
+    let mut command = Command::new("git");
+    command.args(["ls-files", "--"]);
+    for directory in directories {
+        // `glob` keeps `*` from crossing a `/`, so this matches the direct
+        // children that `sources::markdown_paths` reads and nothing deeper.
+        command.arg(format!(":(glob){directory}/*.md"));
+    }
+
+    let output = command
+        .current_dir(root)
+        .output()
+        .context("could not run git")?;
+
+    if !output.status.success() {
+        bail!("git ls-files failed: {}", stderr(&output));
+    }
+
+    Ok(!output.stdout.is_empty())
+}
+
 /// Whether `path` has uncommitted changes that git can see against `HEAD`.
 ///
 /// This looks at tracked content only: an untracked path has no diff against
@@ -989,6 +1021,49 @@ mod tests {
         git(unborn.path(), &["init", "-q"]);
         assert!(!has_head(unborn.path()).unwrap());
         assert!(head(unborn.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn tracked_markdown_makes_a_notes_repository() {
+        let scratch = Scratch::new("git-tracked-notes").unwrap();
+        let root = scratch.path();
+        git(root, &["init", "-q"]);
+
+        assert!(!has_tracked_markdown(root, &["dossiers", "entries"]).unwrap());
+
+        scratch.write("dossiers/A.md", "# A\n").unwrap();
+        assert!(!has_tracked_markdown(root, &["dossiers", "entries"]).unwrap());
+
+        scratch.write("dossiers/.gitkeep", "").unwrap();
+        git(root, &["add", "dossiers/.gitkeep"]);
+        assert!(!has_tracked_markdown(root, &["dossiers", "entries"]).unwrap());
+
+        git(root, &["add", "dossiers/A.md"]);
+        assert!(has_tracked_markdown(root, &["dossiers", "entries"]).unwrap());
+
+        let entries = Scratch::new("git-tracked-entries").unwrap();
+        let entries_root = entries.path();
+        git(entries_root, &["init", "-q"]);
+        entries
+            .write("entries/2026-09-20.md", "# 2026-09-20\n")
+            .unwrap();
+        git(entries_root, &["add", "entries/2026-09-20.md"]);
+        assert!(has_tracked_markdown(entries_root, &["dossiers", "entries"]).unwrap());
+
+        // A note deeper than the report reads does not count either.
+        let nested = Scratch::new("git-tracked-nested").unwrap();
+        let nested_root = nested.path();
+        git(nested_root, &["init", "-q"]);
+        nested.write("dossiers/sub/A.md", "# A\n").unwrap();
+        git(nested_root, &["add", "dossiers/sub/A.md"]);
+        assert!(!has_tracked_markdown(nested_root, &["dossiers", "entries"]).unwrap());
+
+        let other = Scratch::new("git-tracked-other").unwrap();
+        let other_root = other.path();
+        git(other_root, &["init", "-q"]);
+        other.write("README.md", "# notes\n").unwrap();
+        git(other_root, &["add", "README.md"]);
+        assert!(!has_tracked_markdown(other_root, &["dossiers", "entries"]).unwrap());
     }
 
     #[test]
