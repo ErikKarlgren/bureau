@@ -120,7 +120,7 @@ pub(super) fn entry_dossier_links<'a>(document: &'a Document, section: &Heading)
         .iter()
         .filter(|bullet| {
             bullet.marker == BulletMarker::Dash
-                && !bullet.is_tight()
+                && bullet.text.starts_with(' ')
                 && bullet.line > section.line
                 && bullet.line < end
         })

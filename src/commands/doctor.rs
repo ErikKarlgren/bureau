@@ -332,7 +332,7 @@ mod tests {
         let (output, errors) = run_plain(&scratch);
 
         assert!(output.contains("No formatting issues found"), "{output}");
-        assert!(!output.contains("task marker on a bullet"), "{output}");
+        assert!(!output.contains("task marker on a"), "{output}");
         assert!(!errors);
     }
 
@@ -342,7 +342,7 @@ mod tests {
         scratch
             .write(
                 "dossiers/1 - tight.md",
-                "## Worklog\n-message\n1.message\n-[x] done\n1.[ ] task\n- [ ] spaced\n1.5 million\n",
+                "## Worklog\n-message\n1.message\n-[x] done\n1.[ ] task\n- [ ] spaced\n1.5 million\n---\n",
             )
             .unwrap();
 
@@ -355,7 +355,7 @@ mod tests {
             4,
             "{output}"
         );
-        assert!(!output.contains("1.5 million"), "{output}");
+        assert!(!output.contains("tight.md:7:1:"), "{output}");
         assert!(!errors);
     }
 

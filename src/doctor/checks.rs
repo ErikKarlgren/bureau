@@ -133,7 +133,19 @@ fn check_fence(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
 
 fn check_tasks(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
     for bullet in note.document.bullets() {
-        if matches!(bullet.marker, BulletMarker::Dash | BulletMarker::Ordered) && bullet.is_tight()
+        // `---` is a thematic break (or a frontmatter delimiter), not a list
+        // marker, even though the scanner reads it as a dash bullet.
+        let rule = bullet.marker == BulletMarker::Dash
+            && bullet.text.trim_end().len() >= 2
+            && bullet
+                .text
+                .trim_end()
+                .chars()
+                .all(|character| character == '-');
+
+        if matches!(bullet.marker, BulletMarker::Dash | BulletMarker::Ordered)
+            && bullet.is_tight()
+            && !rule
         {
             let prefix = &bullet.prefix;
             findings.push(

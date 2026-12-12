@@ -148,14 +148,15 @@ fn tight_list_markers_are_spacing_warnings() {
     let input = Input {
         dossiers: vec![note(
             "dossiers/a.md",
-            "## Worklog\n-message\n1.message\n-[x] done\n1.[ ] task\n- [ ] fine\n1. [ ] also fine\n1.5 million\n1.2.3 notes\n",
+            "## Worklog\n---\n--- \n-message\n1.message\n-[x] done\n1.[ ] task\n- [ ] fine\n1. [ ] also fine\n1.5 million\n1.2.3 notes\n",
         )],
         entries: Vec::new(),
     };
 
     let found = findings(&input, &[]);
 
-    // The four tight bullets warn; the four spaced or decimal lines do not.
+    // The four tight bullets warn; the spaced, decimal and thematic-break
+    // lines do not.
     assert_eq!(found.len(), 4, "{found:?}");
     assert!(
         found
@@ -324,6 +325,24 @@ fn a_star_bullet_is_not_a_dossier_link() {
             .all(|finding| !finding.message.contains("no worklog heading")),
         "{found:?}"
     );
+}
+
+#[test]
+fn a_tab_after_the_dash_is_not_a_dossier_link() {
+    // `worklog` only reads a literal `- ` bullet, so a tab after the dash is
+    // not part of the day's index, whatever Markdown itself would do with it.
+    let input = Input {
+        dossiers: vec![note("dossiers/1.md", "## Worklog\n")],
+        entries: vec![entry(
+            "entries/2026-09-20.md",
+            date(2026, 9, 20),
+            "# 2026-09-20\n## Worked on Dossiers\n-\t[1](<../dossiers/1.md>)\n",
+        )],
+    };
+
+    let found = findings(&input, &[("dossiers/1.md", true)]);
+
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]
