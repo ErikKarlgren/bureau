@@ -144,7 +144,7 @@ so is an empty `### [<date>](<../entries/<date>.md>)` heading. A run of quiet
 days is shown as a gap, so the report reads as a calendar rather than silently
 compressing time. One quiet day prints its day heading and `(No work logged)`.
 Two or more print one heading, `## <first> (<weekday>) to <last> (<weekday>)`,
-and `(No work logged for <n> days)`, where `n` counts both endpoints.
+and `(No work logged over <n> days)`, where `n` counts both endpoints.
 
 A day whose entry renders nothing and a day with no entry at all are both quiet
 and join the same gap: the report is about work, not about which file exists.
@@ -160,7 +160,7 @@ A `--filter`ed report fills the same period, but its gaps are scoped to the
 dossier: it only read that dossier's worklog, not the day's entry or the other
 dossiers, so a quiet day says `(No work logged for this dossier)` rather than
 claiming the whole day was empty. A run says
-`(No work logged for this dossier for <n> days)`.
+`(No work logged for this dossier over <n> days)`.
 
 If `--to` is in the future, the title still names the requested range, but the
 body stops at today. A future day is not a gap; it simply has not happened.
@@ -213,7 +213,7 @@ records the logical day. **Bureau never backdates a commit.**
 
 
 ## 2026-09-23 (Wednesday) to 2026-10-01 (Thursday)
-(No work logged for 9 days)
+(No work logged over 9 days)
 
 
 ## Git diff
@@ -260,7 +260,7 @@ Dossier: 1234 - killing goblins was never an option
 ````
 
 A run of quiet days in a filtered report uses the same range heading, with
-`(No work logged for this dossier for <n> days)` as its marker.
+`(No work logged for this dossier over <n> days)` as its marker.
 
 (The outer fences here are four backticks because the examples contain three:
 the same rule the report itself follows, see below.)
@@ -295,10 +295,10 @@ Shape rules:
   inventing a second authority.
 - A quiet day (no entry work, no dossier work) is part of a gap, not dropped.
   One quiet day prints its heading and `(No work logged)`; two or more print
-  one range heading and `(No work logged for <n> days)`, counting both ends.
+  one range heading and `(No work logged over <n> days)`, counting both ends.
   A filtered report fills the same period, but scopes each gap to its dossier:
   `(No work logged for this dossier)` and
-  `(No work logged for this dossier for <n> days)`. It does not read the day's
+  `(No work logged for this dossier over <n> days)`. It does not read the day's
   entry or the other dossiers, so it never makes the unfiltered claim.
 - `## Git diff` is last, so `--no-diff` leaves a complete, self-contained daily
   document. Its blocks follow **first appearance in the period** (the order the
@@ -466,7 +466,7 @@ when `--to` is in the future. The resolved dates are printed. To keep that true:
   trailing quiet days are included, and a run of them is one range block. A
   quiet day with an entry file and one with no entry file join the same gap.
 - **A filtered report's gaps:** scoped to the dossier, `(No work logged for this
-  dossier)` / `(No work logged for this dossier for <n> days)`. It fills the
+  dossier)` / `(No work logged for this dossier over <n> days)`. It fills the
   period but never claims the day was globally empty, because it does not read
   entries or the other dossiers.
 - **A future day:** never filled. If `--to` is in the future, the body stops at
@@ -496,7 +496,7 @@ written -- marker, prose and all.
 | `## <date>`, `## <first> to <last>`, `## Git diff` | bold cyan |
 | `### <dossier>`, in either half | bold blue |
 | `{{{ git diff`, `}}}`, and the backtick fence | dim |
-| every bullet, `(No work logged)`, `(No work logged for <n> days)`, `(No work logged for this dossier)`, `(No work logged for this dossier for <n> days)`, `(No git changes were found)`, `(Git changes could not be read)` | plain |
+| every bullet, `(No work logged)`, `(No work logged over <n> days)`, `(No work logged for this dossier)`, `(No work logged for this dossier over <n> days)`, `(No git changes were found)`, `(Git changes could not be read)` | plain |
 | diff body | git's own colours, see below |
 
 A dossier heading takes the same hue in both halves, which is the point: the

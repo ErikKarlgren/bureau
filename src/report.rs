@@ -197,11 +197,11 @@ pub fn dossier_order(days: &[Day]) -> Vec<String> {
 /// one `##` block. A single quiet day keeps the day heading; a longer run names
 /// both ends and the inclusive number of days, so a period with a hole reads as
 /// a calendar rather than as if the hole were never part of it. A quiet day
-/// says `(No work logged)`; a run says `(No work logged for N days)`.
+/// says `(No work logged)`; a run says `(No work logged over N days)`.
 ///
 /// A filtered report's gaps are scoped to the dossier it read:
 /// `(No work logged for this dossier)` and, for a run,
-/// `(No work logged for this dossier for N days)`. It did not look at the day's
+/// `(No work logged for this dossier over N days)`. It did not look at the day's
 /// entry or at the other dossiers, so it cannot make the unfiltered claim.
 ///
 /// Blank lines group the document: two before a `##`, one before a `###`,
@@ -321,10 +321,10 @@ const fn is_quiet(day: &Day) -> bool {
 fn quiet_line(filtered: bool, count: Option<usize>) -> String {
     match (filtered, count) {
         (false, None) => String::from("(No work logged)"),
-        (false, Some(count)) => format!("(No work logged for {count} days)"),
+        (false, Some(count)) => format!("(No work logged over {count} days)"),
         (true, None) => String::from("(No work logged for this dossier)"),
         (true, Some(count)) => {
-            format!("(No work logged for this dossier for {count} days)")
+            format!("(No work logged for this dossier over {count} days)")
         }
     }
 }
@@ -811,7 +811,7 @@ mod tests {
             output.starts_with(
                 "# Report from 2026-09-01 to 2026-09-30\n\n\n\
                  ## 2026-09-01 (Tuesday) to 2026-09-19 (Saturday)\n\
-                 (No work logged for 19 days)\n"
+                 (No work logged over 19 days)\n"
             ),
             "{output:?}"
         );
@@ -875,7 +875,7 @@ mod tests {
             output.contains("## 2026-09-20 (Sunday)\n(No work logged)\n"),
             "{output}"
         );
-        assert!(!output.contains("No work logged for"), "{output}");
+        assert!(!output.contains("No work logged over"), "{output}");
     }
 
     #[test]
@@ -936,7 +936,7 @@ mod tests {
         assert!(
             output.contains(
                 "## 2026-09-19 (Saturday) to 2026-09-21 (Monday)\n\
-                 (No work logged for this dossier for 3 days)\n"
+                 (No work logged for this dossier over 3 days)\n"
             ),
             "{output}"
         );
@@ -967,7 +967,7 @@ mod tests {
         assert!(
             output.contains(
                 "## 2026-09-11 (Friday) to 2026-09-14 (Monday)\n\
-                 (No work logged for 4 days)\n"
+                 (No work logged over 4 days)\n"
             ),
             "{output}"
         );
@@ -994,14 +994,14 @@ mod tests {
         assert!(
             output.contains(
                 "## 2026-09-18 (Friday) to 2026-09-19 (Saturday)\n\
-                 (No work logged for 2 days)\n"
+                 (No work logged over 2 days)\n"
             ),
             "{output}"
         );
         assert!(
             output.contains(
                 "## 2026-09-21 (Monday) to 2026-09-22 (Tuesday)\n\
-                 (No work logged for 2 days)\n"
+                 (No work logged over 2 days)\n"
             ),
             "{output}"
         );
@@ -1031,7 +1031,7 @@ mod tests {
         assert!(
             output.contains(
                 "## 2026-12-31 (Thursday) to 2027-01-01 (Friday)\n\
-                 (No work logged for 2 days)\n"
+                 (No work logged over 2 days)\n"
             ),
             "{output}"
         );
@@ -1061,7 +1061,7 @@ mod tests {
         assert!(
             output.contains(
                 "## 2024-02-28 (Wednesday) to 2024-03-01 (Friday)\n\
-                 (No work logged for 3 days)\n"
+                 (No work logged over 3 days)\n"
             ),
             "{output}"
         );
@@ -1094,7 +1094,7 @@ mod tests {
         assert!(
             output.contains(
                 "## 2026-09-20 (Sunday) to 2026-09-21 (Monday)\n\
-                 (No work logged for 2 days)\n"
+                 (No work logged over 2 days)\n"
             ),
             "{output}"
         );

@@ -904,7 +904,7 @@ mod tests {
         assert!(
             output.contains(
                 "## 2026-11-11 (Wednesday) to 2026-11-12 (Thursday)\n\
-                 (No work logged for 2 days)\n"
+                 (No work logged over 2 days)\n"
             ),
             "{output}"
         );
@@ -922,14 +922,14 @@ mod tests {
         assert!(
             output.contains(
                 "## 2026-09-01 (Tuesday) to 2026-09-19 (Saturday)\n\
-                 (No work logged for this dossier for 19 days)\n"
+                 (No work logged for this dossier over 19 days)\n"
             ),
             "{output}"
         );
         assert!(
             output.contains(
                 "## 2026-09-21 (Monday) to 2026-09-30 (Wednesday)\n\
-                 (No work logged for this dossier for 10 days)\n"
+                 (No work logged for this dossier over 10 days)\n"
             ),
             "{output}"
         );
@@ -963,7 +963,7 @@ mod tests {
         assert!(
             output.contains(
                 "## 2026-09-06 (Sunday) to 2026-09-10 (Thursday)\n\
-                 (No work logged for 5 days)\n"
+                 (No work logged over 5 days)\n"
             ),
             "{output}"
         );
