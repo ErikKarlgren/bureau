@@ -1077,6 +1077,33 @@ dossiers/1 - numbered.md:6:3: 3. [ ] task3"
     }
 
     #[test]
+    fn tight_list_markers_still_parent_tasks() {
+        let scratch = Scratch::new("tasks-tight").unwrap();
+        scratch
+            .write(
+                "dossiers/1 - tight.md",
+                "# 1 - tight\n## Pending\n-message\n  - [ ] dashed\n1.message\n  - [ ] numbered\n",
+            )
+            .unwrap();
+
+        let out = run_in(scratch.path(), &args(false), Palette::OFF, no_picker).unwrap();
+
+        // Both tight markers are bullets, and each task nests under its own
+        // parent. Before the fix, `1.message` was invisible and its child was
+        // attached to `-message` instead.
+        assert_eq!(
+            out,
+            "\
+=== ACTIONABLE ===
+# 1 - tight
+- message
+  - [ ] dashed
+1. message
+  - [ ] numbered"
+        );
+    }
+
+    #[test]
     fn quickfix_leaves_out_ancestors_and_note_headings() {
         let scratch = Scratch::new("tasks-quickfix-context").unwrap();
         scratch

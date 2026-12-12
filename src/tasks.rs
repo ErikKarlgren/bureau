@@ -840,12 +840,14 @@ fn list_prefix(rest: &str) -> Option<(&str, &str)> {
 /// The numbered list marker at the start of `rest`, and the text after it.
 ///
 /// `1.` and `1)` are both markers, and any run of digits is kept, so `10.` is
-/// one marker rather than `1` followed by `0.`. With no whitespace after the
-/// delimiter the text has to start with a task marker: `1.[x]` is a task, and
-/// `1.5 million` is prose.
+/// one marker rather than `1` followed by `0.`.
 ///
-/// This is the rule `bureau doctor` shares, so the two commands agree about
-/// which numbered bullets are tasks.
+/// A marker may touch its text (`1.message`, `1.[x]`) as well as follow it with
+/// whitespace (`1. message`). The one exception is a digit straight after the
+/// delimiter: `1.5 million` and `1.2.3 message` are prose, because there is no
+/// way to tell them from a decimal or a version number. `bureau doctor` warns
+/// about the tight markers, since a Markdown reader shows those as text rather
+/// than as a list.
 #[must_use]
 pub fn ordered_marker(rest: &str) -> Option<(&str, &str)> {
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
@@ -863,11 +865,12 @@ pub fn ordered_marker(rest: &str) -> Option<(&str, &str)> {
     // text after it starts at the next byte.
     let prefix = rest.get(..digits.saturating_add(1))?;
     let tail = after_digits.get(1..)?;
-    let usable = tail.is_empty()
-        || tail.starts_with(char::is_whitespace)
-        || tail.trim_start().starts_with('[');
+    let decimal = tail
+        .chars()
+        .next()
+        .is_some_and(|character| character.is_ascii_digit());
 
-    usable.then_some((prefix, tail))
+    (!decimal).then_some((prefix, tail))
 }
 
 /// How many columns of indentation `whitespace` is, a tab advancing to the
@@ -1178,10 +1181,15 @@ mod tests {
 
     #[test]
     fn decimal_prose_is_not_a_numbered_bullet() {
-        // A dot with text against it is prose, not a marker: `1.5 million` is
-        // not a task and not a numbered bullet.
+        // A digit straight after the delimiter is prose, not a marker:
+        // `1.5 million` and `1.2.3 notes` have no space to separate them from
+        // a decimal or a version.
         assert_eq!(
             rendered("1.5 million things\n", Section::Actionable),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            rendered("1.2.3 notes\n", Section::Actionable),
             Vec::<String>::new()
         );
         assert_eq!(
@@ -1196,6 +1204,34 @@ mod tests {
         assert_eq!(
             rendered("1. [o]\n", Section::Actionable),
             lines(&["1. [o]"])
+        );
+    }
+
+    #[test]
+    fn a_tight_dash_bullet_parents_a_task() {
+        let content = "-message\n  - [ ] child\n";
+        let expected = lines(&["- message", "  - [ ] child"]);
+
+        assert_eq!(rendered(content, Section::Actionable), expected);
+    }
+
+    #[test]
+    fn a_tight_numbered_bullet_parents_a_task() {
+        let content = "1.message\n  - [ ] child\n";
+        let expected = lines(&["1. message", "  - [ ] child"]);
+
+        assert_eq!(rendered(content, Section::Actionable), expected);
+    }
+
+    #[test]
+    fn a_tight_paren_marker_follows_the_same_rule() {
+        let content = "1)message\n  - [ ] child\n";
+        let expected = lines(&["1) message", "  - [ ] child"]);
+
+        assert_eq!(rendered(content, Section::Actionable), expected);
+        assert_eq!(
+            rendered("1)2 notes\n", Section::Actionable),
+            Vec::<String>::new()
         );
     }
 
@@ -1971,6 +2007,14 @@ just prose
     fn render_all_keeps_numbered_bullets_and_their_numbers() {
         let content = "1. prose\n  1. [ ] todo\n- [x] done\n";
         let expected = lines(&["1. prose", "  1. [ ] todo", "- [x] done"]);
+
+        assert_eq!(Tree::parse(content).render_all(), expected);
+    }
+
+    #[test]
+    fn render_all_prints_tight_markers_with_their_space() {
+        let content = "-message\n1.message\n  1.[ ] task\n";
+        let expected = lines(&["- message", "1. message", "  1. [ ] task"]);
 
         assert_eq!(Tree::parse(content).render_all(), expected);
     }

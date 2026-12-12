@@ -294,7 +294,8 @@ in the report, which is what tells a note from a task reference.
 
 - Indentation is normalised to two spaces per level the same way `bureau tasks`
   normalises it, and markers are preserved as written: `-`, and a numbered
-  task's own `1.` or `2)`.
+  task's own `1.` or `2)`. A marker written without a space is printed with
+  one, the same as in `bureau tasks`.
 - The entry's `# <date>` title is dropped: the day heading already says it.
 - `## Worked on Dossiers` is dropped: it is the index the ordering comes from,
   and the `###` blocks carry the dossiers themselves.

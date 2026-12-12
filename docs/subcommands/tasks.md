@@ -382,8 +382,11 @@ A task is a bullet whose text starts with a marker:
 - Any run of spaces and tabs between the list marker and the task marker is
   accepted, so `- [x]`, `-[x]`, `1. [x]` and `1.[x]` are the same task. This is
   more permissive than CommonMark on purpose: hand-written notes should not
-  need to match a strict renderer to be picked up. Without whitespace, the text
-  after a numbered marker has to start with `[`, so `1.5 million` stays prose.
+  need to match a strict renderer to be picked up.
+- A digit straight after a numbered marker is prose, not a marker:
+  `1.5 million` and `1.2.3 notes` stay text. Any other tight form is read as a
+  bullet (`-message`, `1.message`), and `bureau doctor` warns about the missing
+  space because a Markdown reader shows those lines as text.
 - The marker has to start the bullet text. `- I should check [x] later` is
   prose, not a task.
 - A bare `-` or `1.` with nothing after it is nothing at all, and is ignored
@@ -391,7 +394,8 @@ A task is a bullet whose text starts with a marker:
 
 A numbered task prints with the number it was written with. Filtering a section
 never renumbers the rest, so a listing that leaves `2.` out can show `1.` and
-`3.` side by side.
+`3.` side by side. A tight marker is printed with the space it should have had:
+`-message` prints as `- message`, and `1.message` as `1. message`.
 
 | Symbol | State | Section |
 |---|---|---|
