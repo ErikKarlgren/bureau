@@ -53,9 +53,9 @@ Rules:
   future endpoint gets one warning on stderr; `--date` gets one warning. The
   machine's clock may be wrong, so the report does not refuse.
 - **A repository with no tracked notes is an error**: at least one `.md` file
-  under `dossiers/` or `entries/` must be tracked by git. Untracked notes can
-  be read from the working tree, but they do not make a reportable repository
-  on their own.
+  directly under `dossiers/` or `entries/` must be tracked by git. Untracked
+  notes can be read from the working tree, but they do not make a reportable
+  repository on their own.
 - `--filter` matching nothing is an error; matching several opens the picker,
   as it does everywhere else. Reuse `commands/selection.rs` rather than
   re-deciding.
@@ -463,7 +463,7 @@ days are filled like any other day. To keep that true:
   *action*, not out of *history*: a dossier sealed during the period is exactly
   what the report should show. `sources::read_dossiers` drops sealed files, so
   the report reads `read_markdown` and keeps sealed sources.
-- **No tracked notes at all:** an error. At least one `.md` file under
+- **No tracked notes at all:** an error. At least one `.md` file directly under
   `dossiers/` or `entries/` must be tracked by git; a working tree with only
   untracked notes is not a reportable repository. One missing notes directory
   is fine as long as the other has a tracked note.
@@ -595,8 +595,9 @@ Command (`src/commands/report.rs`):
   worklog heading with nothing under it are quiet and join a gap. An unfiltered
   report fills holes and the leading/trailing days; a filtered report fills too,
   with dossier-scoped markers, and future days are filled like any other. A
-  repository with no tracked `.md` under `dossiers/` or `entries/` is an error;
-  one missing notes directory is fine when the other has a tracked note.
+  repository with no tracked `.md` directly under `dossiers/` or `entries/` is
+  an error; one missing notes directory is fine when the other has a tracked
+  note.
 - The differ is **injected into `run_in`**, the way the picker and the prompt
   are, so command tests supply placeholders instead of calling git and do not
   depend on the installed git version. Useful fakes, as plain closures: one
