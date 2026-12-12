@@ -73,11 +73,11 @@ pub enum Changes {
 /// period rather than only its busy days. A day with nothing to print is quiet;
 /// [`render`] collapses consecutive quiet days into one gap.
 ///
-/// `fill_to` is `None` for a filtered report: it only looked at one dossier, so
-/// it must not claim a day had no work. In that mode quiet days are dropped,
-/// and only the days the dossier worked on remain. It is clamped to
-/// [`Input::to`] here so a caller cannot make the list extend past the report's
-/// own title.
+/// `None` is the present-only view: only days with something to print are
+/// returned. The command fills for both filtered and unfiltered reports; a
+/// filtered report's gaps are worded for its dossier in [`render`]. `fill_to`
+/// is clamped to [`Input::to`] so a caller cannot make the list extend past the
+/// report's own title.
 ///
 /// Duplicate linked day headings in one dossier are merged in document order,
 /// and a dossier whose worklog holds nothing to print is left out rather than
@@ -152,8 +152,8 @@ pub fn days(input: &Input, fill_to: Option<NaiveDate>) -> Vec<Day> {
         });
     }
 
-    // A filtered report lists only the days its dossier worked on; a quiet day
-    // there would be a claim about the whole day, which it did not examine.
+    // A present-only view has no gaps to show; drop the quiet days rather than
+    // returning blocks that `render` would have to skip.
     if fill_to.is_none() {
         days.retain(|day| !is_quiet(day));
     }
@@ -199,6 +199,11 @@ pub fn dossier_order(days: &[Day]) -> Vec<String> {
 /// a calendar rather than as if the hole were never part of it. A quiet day
 /// says `(No work logged)`; a run says `(No work logged for N days)`.
 ///
+/// A filtered report's gaps are scoped to the dossier it read:
+/// `(No work logged for this dossier)` and, for a run,
+/// `(No work logged for this dossier for N days)`. It did not look at the day's
+/// entry or at the other dossiers, so it cannot make the unfiltered claim.
+///
 /// Blank lines group the document: two before a `##`, one before a `###`,
 /// whatever stands above -- the title alone, or the title and a scope line.
 ///
@@ -222,6 +227,7 @@ pub fn render(
         lines.push(format!("Dossier: {scope}"));
     }
 
+    let filtered = scope.is_some();
     let mut index = 0;
     while let Some(day) = days.get(index) {
         lines.push(String::new());
@@ -240,7 +246,7 @@ pub fn render(
 
             if index == last {
                 lines.push(palette.subheading().paint(&day_heading(day.date)));
-                lines.push(String::from("(No work logged)"));
+                lines.push(quiet_line(filtered, None));
             } else {
                 let count = last.saturating_sub(index).saturating_add(1);
                 lines.push(
@@ -248,7 +254,7 @@ pub fn render(
                         .subheading()
                         .paint(&range_heading(day.date, end.date)),
                 );
-                lines.push(format!("(No work logged for {count} days)"));
+                lines.push(quiet_line(filtered, Some(count)));
             }
 
             index = last.saturating_add(1);
@@ -308,6 +314,19 @@ pub fn render(
 /// Whether a day printed nothing: no entry work and no dossier work.
 const fn is_quiet(day: &Day) -> bool {
     day.entry.is_empty() && day.dossiers.is_empty()
+}
+
+/// The line under a gap: an unfiltered report can claim the period had no work,
+/// while a filtered one can only speak for the dossier it read.
+fn quiet_line(filtered: bool, count: Option<usize>) -> String {
+    match (filtered, count) {
+        (false, None) => String::from("(No work logged)"),
+        (false, Some(count)) => format!("(No work logged for {count} days)"),
+        (true, None) => String::from("(No work logged for this dossier)"),
+        (true, Some(count)) => {
+            format!("(No work logged for this dossier for {count} days)")
+        }
+    }
 }
 
 /// A day's `##` heading: the date and its weekday.
@@ -564,7 +583,7 @@ mod tests {
         days(input, Some(input.to))
     }
 
-    /// The days a filtered report prints: only what was actually logged.
+    /// The days a present-only view prints: only what was actually logged.
     fn present(input: &Input) -> Vec<Day> {
         days(input, None)
     }
@@ -860,6 +879,71 @@ mod tests {
     }
 
     #[test]
+    fn a_filtered_single_gap_is_scoped_to_the_dossier() {
+        let built = input_between(
+            date(2026, 9, 19),
+            date(2026, 9, 21),
+            vec![dossier(
+                "A",
+                &[
+                    (date(2026, 9, 19), "- before\n"),
+                    (date(2026, 9, 21), "- after\n"),
+                ],
+            )],
+            &[],
+        );
+
+        let output = render(
+            built.from,
+            built.to,
+            &filled(&built),
+            &[],
+            Some("A"),
+            Palette::OFF,
+        );
+
+        assert!(
+            output.contains("## 2026-09-20 (Sunday)\n(No work logged for this dossier)\n"),
+            "{output}"
+        );
+        assert!(!output.contains("(No work logged)\n"), "{output}");
+    }
+
+    #[test]
+    fn a_filtered_gap_run_is_scoped_to_the_dossier() {
+        let built = input_between(
+            date(2026, 9, 18),
+            date(2026, 9, 22),
+            vec![dossier(
+                "A",
+                &[
+                    (date(2026, 9, 18), "- before\n"),
+                    (date(2026, 9, 22), "- after\n"),
+                ],
+            )],
+            &[],
+        );
+
+        let output = render(
+            built.from,
+            built.to,
+            &filled(&built),
+            &[],
+            Some("A"),
+            Palette::OFF,
+        );
+
+        assert!(
+            output.contains(
+                "## 2026-09-19 (Saturday) to 2026-09-21 (Monday)\n\
+                 (No work logged for this dossier for 3 days)\n"
+            ),
+            "{output}"
+        );
+        assert!(!output.contains("(No work logged)\n"), "{output}");
+    }
+
+    #[test]
     fn consecutive_quiet_days_are_one_range_with_an_inclusive_count() {
         let built = input_between(
             date(2026, 9, 10),
@@ -1048,12 +1132,17 @@ mod tests {
     #[test]
     fn a_filtered_report_names_its_dossier_under_the_title() {
         let first = date(2026, 9, 20);
-        let built = input(vec![dossier("A", &[(first, "- did A\n")])], &[]);
+        let built = input_between(
+            first,
+            first,
+            vec![dossier("A", &[(first, "- did A\n")])],
+            &[],
+        );
 
         let output = render(
             built.from,
             built.to,
-            &present(&built),
+            &filled(&built),
             &[],
             Some("a::b"),
             Palette::OFF,
@@ -1061,7 +1150,7 @@ mod tests {
 
         assert!(
             output.starts_with(
-                "# Report from 2026-09-01 to 2026-09-30\n\nDossier: a::b\n\n\n## 2026-09-20 (Sunday)\n"
+                "# Report for 2026-09-20\n\nDossier: a::b\n\n\n## 2026-09-20 (Sunday)\n"
             ),
             "{output:?}"
         );
@@ -1103,7 +1192,7 @@ mod tests {
     }
 
     #[test]
-    fn a_filtered_view_drops_quiet_days() {
+    fn a_present_only_view_drops_quiet_days() {
         let day = date(2026, 9, 20);
         let built = input_between(
             day,

@@ -165,11 +165,10 @@ fn run_in(
         entries,
     };
 
-    // An unfiltered report accounts for the whole period, but never invents a
+    // Both kinds of report account for the whole period, but neither invents a
     // day that has not happened: a day after today cannot be said to have no
-    // work. A filtered report does not fill at all -- it only looked at one
-    // dossier, so it cannot say the day held no work.
-    let fill_to = selected.is_none().then(|| today.min(to));
+    // work. A filtered report's gap wording is scoped by `report::render`.
+    let fill_to = Some(today.min(to));
     let days = report::days(&input, fill_to);
     if !report::has_work(&days) {
         bail!(
@@ -912,17 +911,29 @@ mod tests {
     }
 
     #[test]
-    fn a_filtered_report_does_not_fill_the_period() {
-        let scratch = with_dossier("report-filter-no-fill");
+    fn a_filtered_report_fills_with_a_dossier_scoped_marker() {
+        let scratch = with_dossier("report-filter-fills");
         let mut args = args();
         args.filter = Some("A".to_owned());
 
         let (output, _) = run_report(&scratch, &args).unwrap();
 
         assert!(output.contains("## 2026-09-20 (Sunday)"), "{output}");
-        assert!(!output.contains("## 2026-09-01"), "{output}");
-        assert!(!output.contains("## 2026-09-30"), "{output}");
-        assert!(!output.contains("No work logged"), "{output}");
+        assert!(
+            output.contains(
+                "## 2026-09-01 (Tuesday) to 2026-09-19 (Saturday)\n\
+                 (No work logged for this dossier for 19 days)\n"
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains(
+                "## 2026-09-21 (Monday) to 2026-09-30 (Wednesday)\n\
+                 (No work logged for this dossier for 10 days)\n"
+            ),
+            "{output}"
+        );
+        assert!(!output.contains("(No work logged)\n"), "{output}");
     }
 
     #[test]

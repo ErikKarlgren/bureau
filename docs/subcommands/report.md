@@ -156,9 +156,11 @@ tool always has one to inspect; but a worklog written by hand with linked day
 headings, or one whose entry was deleted afterwards, still reports on its own,
 and is never an error about a missing entry.
 
-A `--filter`ed report is the exception: it only looked at one dossier, so it
-cannot say the day held no work. It leaves gaps out and lists only the days
-that dossier logged work on.
+A `--filter`ed report fills the same period, but its gaps are scoped to the
+dossier: it only read that dossier's worklog, not the day's entry or the other
+dossiers, so a quiet day says `(No work logged for this dossier)` rather than
+claiming the whole day was empty. A run says
+`(No work logged for this dossier for <n> days)`.
 
 If `--to` is in the future, the title still names the requested range, but the
 body stops at today. A future day is not a gap; it simply has not happened.
@@ -242,9 +244,13 @@ A `--filter`ed report carries its scope under the title instead of the day's
 own notes:
 
 ````
-# Report for 2026-09-20
+# Report from 2026-09-19 to 2026-09-20
 
 Dossier: 1234 - killing goblins was never an option
+
+
+## 2026-09-19 (Saturday)
+(No work logged for this dossier)
 
 
 ## 2026-09-20 (Sunday)
@@ -252,6 +258,9 @@ Dossier: 1234 - killing goblins was never an option
 ### 1234 - killing goblins was never an option
 - killed 23 goblins
 ````
+
+A run of quiet days in a filtered report uses the same range heading, with
+`(No work logged for this dossier for <n> days)` as its marker.
 
 (The outer fences here are four backticks because the examples contain three:
 the same rule the report itself follows, see below.)
@@ -287,7 +296,10 @@ Shape rules:
 - A quiet day (no entry work, no dossier work) is part of a gap, not dropped.
   One quiet day prints its heading and `(No work logged)`; two or more print
   one range heading and `(No work logged for <n> days)`, counting both ends.
-  A filtered report has no gaps: it only looked at one dossier.
+  A filtered report fills the same period, but scopes each gap to its dossier:
+  `(No work logged for this dossier)` and
+  `(No work logged for this dossier for <n> days)`. It does not read the day's
+  entry or the other dossiers, so it never makes the unfiltered claim.
 - `## Git diff` is last, so `--no-diff` leaves a complete, self-contained daily
   document. Its blocks follow **first appearance in the period** (the order the
   dossiers first show up among the days), ties broken by name.
@@ -453,6 +465,10 @@ when `--to` is in the future. The resolved dates are printed. To keep that true:
 - **A period with some work in it:** its quiet days are gaps. Leading and
   trailing quiet days are included, and a run of them is one range block. A
   quiet day with an entry file and one with no entry file join the same gap.
+- **A filtered report's gaps:** scoped to the dossier, `(No work logged for this
+  dossier)` / `(No work logged for this dossier for <n> days)`. It fills the
+  period but never claims the day was globally empty, because it does not read
+  entries or the other dossiers.
 - **A future day:** never filled. If `--to` is in the future, the body stops at
   today; the title still names the requested range. A future day with a note of
   its own still prints, because it is present.
@@ -480,7 +496,7 @@ written -- marker, prose and all.
 | `## <date>`, `## <first> to <last>`, `## Git diff` | bold cyan |
 | `### <dossier>`, in either half | bold blue |
 | `{{{ git diff`, `}}}`, and the backtick fence | dim |
-| every bullet, `(No work logged)`, `(No work logged for <n> days)`, `(No git changes were found)`, `(Git changes could not be read)` | plain |
+| every bullet, `(No work logged)`, `(No work logged for <n> days)`, `(No work logged for this dossier)`, `(No work logged for this dossier for <n> days)`, `(No git changes were found)`, `(Git changes could not be read)` | plain |
 | diff body | git's own colours, see below |
 
 A dossier heading takes the same hue in both halves, which is the point: the
@@ -518,7 +534,7 @@ IO at the edge in `commands/report.rs`.
 |---|---|
 | `src/report.rs` | The `Input`/`Day` model, grouping, the quiet-day runs and rendering: pure functions over `&str`, in the style of `src/tasks.rs`. `days` builds the period and fills it when asked; `render` takes the palette and paints only the structure. |
 | `src/date.rs` | `parse` and `range`: the plain-English grammar and the calendar arithmetic, shared by report and `worklog --date`. |
-| `src/commands/report.rs` | Repository root, source discovery (sealed included), entries, the fill policy (unfiltered only, up to today), the injected differ and picker, printing. The `run`/`run_in` split from `commands/tasks.rs`. |
+| `src/commands/report.rs` | Repository root, source discovery (sealed included), entries, the fill policy (both kinds, up to today), the injected differ and picker, printing. The `run`/`run_in` split from `commands/tasks.rs`. |
 | `src/git.rs` | `version`/`follows_renames`, `has_head`, `last_commit`, `empty_tree` and the pinned `diff`. |
 | `src/cli.rs` | `Command::Report(ReportArgs)`. |
 | `src/commands/mod.rs` | One `match` arm. |
@@ -541,7 +557,8 @@ Pure (`src/report.rs`, `src/date.rs`):
 - The period fill: every date through the fill date and nothing past it, a
   single quiet day without a count, a run with an inclusive count, leading and
   trailing gaps, a count across a year boundary, entry-backed quiet days
-  joining a gap, and no fill for a filtered report.
+  joining a gap, a filtered report's single gap and run scoped to its dossier,
+  and a present-only view dropping quiet days.
 - The entry extractor: its sections demoted one level, a nested section keeping
   its parent, an empty section dropped, the `# <date>` title and the
   `## Worked on Dossiers` index dropped, and no `\r` reaching the output.
@@ -566,9 +583,9 @@ Command (`src/commands/report.rs`):
   keeps the `no work` wording.
 - A worklog day with no entry reports on its own; a workless entry and a
   worklog heading with nothing under it are quiet and join a gap. An unfiltered
-  report fills holes and the leading/trailing days; a filtered report does not
-  fill; filling stops at today. A missing `entries/` or `dossiers/` directory
-  is not an error.
+  report fills holes and the leading/trailing days; a filtered report fills too,
+  with dossier-scoped markers; filling stops at today. A missing `entries/` or
+  `dossiers/` directory is not an error.
 - The differ is **injected into `run_in`**, the way the picker and the prompt
   are, so command tests supply placeholders instead of calling git and do not
   depend on the installed git version. Useful fakes, as plain closures: one
@@ -595,6 +612,4 @@ Command (`src/commands/report.rs`):
 - No uncommitted working-tree diff.
 - No workday calendar: weekends and holidays are ordinary calendar days with no
   work logged. An opt-in workday view is a later feature.
-- No per-dossier gap view for `--filter`: a filtered report lists the days the
-  dossier was touched and says nothing about the days it was not.
 - No `--stat`/size caps yet; see how a real report looks with real data first.
