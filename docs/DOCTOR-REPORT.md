@@ -370,13 +370,13 @@ default, and per check.
 
 #### T3. Task bullet that does not start with `-`
 
-- **What it finds:** `* [ ]`, `+ [ ]`, `1. [ ]`, `1) [x]`, or a task marker on
-  a bullet that uses another Markdown list marker.
+- **What it finds:** `* [ ]`, `+ [ ]`, or a task marker on a `*` or `+`
+  bullet.
 - **Severity:** warning.
-- **Complexity:** Low. A line scanner for `*`/`+`/ordered-list prefixes plus
-  the marker.
-- **Value:** High. These are valid Markdown task lists and completely invisible
-  to `bureau tasks`, because `Tree::parse` only looks for a leading `-`.
+- **Complexity:** Low. A line scanner for `*`/`+` prefixes plus the marker.
+- **Value:** Medium. These are valid Markdown task lists but invisible to
+  `bureau tasks`. Numbered bullets (`1. [ ]`, `1) [x]`) are read as tasks,
+  so they are no longer flagged.
 - **Tradeoff:** A `*` bullet can be ordinary prose; only flag it when the text
   starts with a recognised task marker. Worth v1.
 

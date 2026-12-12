@@ -88,11 +88,11 @@ fn empty_tasks_and_bad_markers_are_warnings() {
 }
 
 #[test]
-fn non_dash_tasks_are_warnings() {
+fn star_and_plus_tasks_are_warnings() {
     let input = Input {
         dossiers: vec![note(
             "dossiers/a.md",
-            "## Worklog\n* [ ] star\n1. [x] ordered\n",
+            "## Worklog\n* [ ] star\n+ [x] plus\n",
         )],
         entries: Vec::new(),
     };
@@ -103,7 +103,79 @@ fn non_dash_tasks_are_warnings() {
     assert!(
         found
             .iter()
-            .all(|finding| finding.message.contains("does not start with '-'"))
+            .all(|finding| finding.message.contains("'*' or '+'"))
+    );
+}
+
+#[test]
+fn numbered_tasks_are_checked_like_dash_tasks() {
+    // A numbered task is real work, so doctor reports the same problems it
+    // reports for a dash task: an empty marker and an unrecognised symbol.
+    // It is not reported as a task on a bullet `bureau tasks` cannot read.
+    let input = Input {
+        dossiers: vec![note(
+            "dossiers/a.md",
+            "## Worklog\n1. [ ] \n2. [X] maybe\n3. [ ] tight\n",
+        )],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[]);
+
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        messages(&found)
+            .iter()
+            .any(|message| message.contains("empty task")),
+        "{found:?}"
+    );
+    assert!(
+        messages(&found)
+            .iter()
+            .any(|message| message.contains("not a recognised")),
+        "{found:?}"
+    );
+    assert!(
+        messages(&found)
+            .iter()
+            .all(|message| !message.contains("'*' or '+'")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn tight_list_markers_are_spacing_warnings() {
+    let input = Input {
+        dossiers: vec![note(
+            "dossiers/a.md",
+            "## Worklog\n---\n--- \n-message\n1.message\n-[x] done\n1.[ ] task\n- [ ] fine\n1. [ ] also fine\n1.5 million\n1.2.3 notes\n",
+        )],
+        entries: Vec::new(),
+    };
+
+    let found = findings(&input, &[]);
+
+    // The four tight bullets warn; the spaced, decimal and thematic-break
+    // lines do not.
+    assert_eq!(found.len(), 4, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|finding| finding.severity == Severity::Warning
+                && finding.message.contains("missing its space")),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|finding| finding.message.contains("after '-'")),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|finding| finding.message.contains("after '1.'")),
+        "{found:?}"
     );
 }
 
@@ -253,6 +325,24 @@ fn a_star_bullet_is_not_a_dossier_link() {
             .all(|finding| !finding.message.contains("no worklog heading")),
         "{found:?}"
     );
+}
+
+#[test]
+fn a_tab_after_the_dash_is_not_a_dossier_link() {
+    // `worklog` only reads a literal `- ` bullet, so a tab after the dash is
+    // not part of the day's index, whatever Markdown itself would do with it.
+    let input = Input {
+        dossiers: vec![note("dossiers/1.md", "## Worklog\n")],
+        entries: vec![entry(
+            "entries/2026-09-20.md",
+            date(2026, 9, 20),
+            "# 2026-09-20\n## Worked on Dossiers\n-\t[1](<../dossiers/1.md>)\n",
+        )],
+    };
+
+    let found = findings(&input, &[("dossiers/1.md", true)]);
+
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]

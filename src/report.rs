@@ -614,6 +614,32 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_keeps_numbered_bullets_and_their_numbers() {
+        let first = date(2026, 9, 20);
+        let entry = "\
+# 2026-09-20
+
+## Notes
+- [ ] buy shampoo
+  1. [ ] the green one
+  2. [x] the blue one
+";
+        let built = input(vec![], &[(first, entry)]);
+
+        let days = days(&built);
+
+        assert_eq!(
+            days.first().unwrap().entry,
+            vec![
+                "### Notes",
+                "- [ ] buy shampoo",
+                "  1. [ ] the green one",
+                "  2. [x] the blue one",
+            ]
+        );
+    }
+
+    #[test]
     fn an_entry_section_left_empty_is_not_printed() {
         let first = date(2026, 9, 20);
         let entry = "# 2026-09-20\n\n## Notes\n- [x] a task\n\n## Worked on Tasks\n- \n";

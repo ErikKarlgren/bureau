@@ -158,14 +158,20 @@ Links are checked in every note, dossiers and entries alike:
   worklog/entry checks, so doctor reports the collision instead of silently
   choosing one.
 
+### List markers
+
+- **Missing space after a list marker** (warning): `-task`, `1.task`, `-[x]`,
+  `1.[x]` and similar. `bureau tasks` reads them anyway, but a Markdown reader
+  shows them as text, so add a space: `- task`, `1. [x]`.
+
 ### Tasks
 
-- **Empty task** (warning): a dash task with no text, such as `- [ ] `. The
-  template leaves one behind, and `bureau tasks` lists it as real work.
+- **Empty task** (warning): a task with no text, such as `- [ ] ` or `1. [ ]`.
+  The template leaves one behind, and `bureau tasks` lists it as real work.
 - **Unrecognised marker** (warning): `- [X]`, `- [!]`, `- [  ]`, `- [x ]` and
-  similar. `bureau tasks` treats these as prose.
-- **Task on a non-dash bullet** (warning): `* [ ]`, `+ [x]`, `1. [ ]` and
-  similar. `bureau tasks` only reads bullets that start with `-`.
+  similar, on a dash or numbered bullet. `bureau tasks` treats these as prose.
+- **Task on a `*` or `+` bullet** (warning): `* [ ]`, `+ [x]` and similar.
+  `bureau tasks` reads `-` and numbered bullets, not those two markers.
 
 ### Cross-file consistency
 

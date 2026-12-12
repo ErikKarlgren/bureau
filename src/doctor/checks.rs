@@ -133,9 +133,40 @@ fn check_fence(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
 
 fn check_tasks(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
     for bullet in note.document.bullets() {
+        // `---` is a thematic break (or a frontmatter delimiter), not a list
+        // marker, even though the scanner reads it as a dash bullet.
+        let rule = bullet.marker == BulletMarker::Dash
+            && bullet.text.trim_end().len() >= 2
+            && bullet
+                .text
+                .trim_end()
+                .chars()
+                .all(|character| character == '-');
+
+        if matches!(bullet.marker, BulletMarker::Dash | BulletMarker::Ordered)
+            && bullet.is_tight()
+            && !rule
+        {
+            let prefix = &bullet.prefix;
+            findings.push(
+                Finding::new(
+                    note.path,
+                    bullet.line,
+                    Severity::Warning,
+                    Check::ListSpacing,
+                    format!(
+                        "list marker is missing its space; a Markdown reader shows this as text. Add a space after '{prefix}'"
+                    ),
+                )
+                .at_column(bullet.column),
+            );
+        }
+
         match bullet.marker {
-            BulletMarker::Dash => check_dash_task(note, bullet, findings),
-            BulletMarker::Star | BulletMarker::Plus | BulletMarker::Ordered => {
+            // A dash and a number are the two list markers `bureau tasks`
+            // reads, so their task markers are checked the same way.
+            BulletMarker::Dash | BulletMarker::Ordered => check_task(note, bullet, findings),
+            BulletMarker::Star | BulletMarker::Plus => {
                 if crate::tasks::task_marker(&bullet.text).is_some()
                     || looks_like_invalid_marker(&bullet.text)
                 {
@@ -145,7 +176,7 @@ fn check_tasks(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
                             bullet.line,
                             Severity::Warning,
                             Check::TaskBullet,
-                            "task marker on a bullet that does not start with '-'; bureau tasks only reads '-' bullets",
+                            "task marker on a '*' or '+' bullet; bureau tasks only reads '-' and numbered bullets",
                         )
                         .at_column(bullet.column),
                     );
@@ -155,19 +186,18 @@ fn check_tasks(note: &Parsed<'_>, findings: &mut Vec<Finding>) {
     }
 }
 
-fn check_dash_task(note: &Parsed<'_>, bullet: &Bullet, findings: &mut Vec<Finding>) {
+fn check_task(note: &Parsed<'_>, bullet: &Bullet, findings: &mut Vec<Finding>) {
     if let Some((state, text)) = crate::tasks::task_marker(&bullet.text) {
         if text.trim().is_empty() {
+            let prefix = &bullet.prefix;
+            let symbol = state.symbol();
             findings.push(
                 Finding::new(
                     note.path,
                     bullet.line,
                     Severity::Warning,
                     Check::EmptyTask,
-                    format!(
-                        "empty task; bureau tasks lists it as '- [{}]'",
-                        state.symbol()
-                    ),
+                    format!("empty task; bureau tasks lists it as '{prefix} [{symbol}]'"),
                 )
                 .at_column(bullet.column),
             );

@@ -95,11 +95,16 @@ impl State {
 pub struct Node {
     /// The marker, or `None` for a bullet that is only prose.
     pub marker: Option<State>,
-    /// The bullet's text, with the leading `- [ ] ` removed.
+    /// The list marker as written: `-`, `1.` or `12)`.
+    ///
+    /// It is kept verbatim so a numbered task prints with the number it was
+    /// written with, gaps and all, rather than being renumbered.
+    pub prefix: String,
+    /// The bullet's text, with the list marker and task marker removed.
     pub text: String,
     /// The 1-based line the bullet was read from.
     pub line: usize,
-    /// The 1-based byte column of the bullet's `-`.
+    /// The 1-based byte column of the bullet's list marker.
     ///
     /// This is a byte column, not the tab-expanded width nesting uses: a tab
     /// counts as its one byte, which is what an editor's `%c` expects.
@@ -164,7 +169,7 @@ impl SourceKind {
 pub struct Position {
     /// The 1-based line in the note the task was read from.
     pub line: usize,
-    /// The 1-based byte column of the bullet's `-`.
+    /// The 1-based byte column of the bullet's list marker.
     pub column: usize,
     /// The task as the listing prints it, without indentation.
     pub text: String,
@@ -304,6 +309,7 @@ impl Tree {
         let index = self.nodes.len();
         self.nodes.push(Node {
             marker: bullet.marker,
+            prefix: bullet.prefix,
             text: bullet.text,
             line,
             column: bullet.column,
@@ -796,8 +802,9 @@ impl Outline {
 #[derive(Debug)]
 struct Bullet {
     marker: Option<State>,
+    prefix: String,
     text: String,
-    /// The 1-based byte column of the bullet's `-`.
+    /// The 1-based byte column of the bullet's first list-marker character.
     column: usize,
 }
 
@@ -805,16 +812,65 @@ struct Bullet {
 /// is not a bullet at all.
 fn parse_line(line: &str) -> Option<(Bullet, usize)> {
     let (indent, rest) = split_indent(line);
-    let tail = rest.strip_prefix('-')?;
-    let bullet = parse_bullet(tail, indent.len().saturating_add(1));
+    let (prefix, tail) = list_prefix(rest)?;
+    let bullet = parse_bullet(prefix, tail, indent.len().saturating_add(1));
 
-    // A dash with nothing after it is not a bullet: it has no marker and no
-    // text, so it would only ever print as the empty parent of a task.
+    // A list marker with nothing after it is not a bullet: it has no marker
+    // and no text, so it would only ever print as the empty parent of a task.
     if bullet.marker.is_none() && bullet.text.is_empty() {
         return None;
     }
 
     Some((bullet, columns(indent)))
+}
+
+/// The list marker a bullet line starts with, and the text after it.
+///
+/// `-` is the only unordered marker `bureau tasks` reads; numbered markers
+/// (`1.`, `1)`) are read too, and their digits are kept so the listing prints
+/// the record as it was written.
+fn list_prefix(rest: &str) -> Option<(&str, &str)> {
+    if let Some(tail) = rest.strip_prefix('-') {
+        return Some(("-", tail));
+    }
+
+    ordered_marker(rest)
+}
+
+/// The numbered list marker at the start of `rest`, and the text after it.
+///
+/// `1.` and `1)` are both markers, and any run of digits is kept, so `10.` is
+/// one marker rather than `1` followed by `0.`.
+///
+/// A marker may touch its text (`1.message`, `1.[x]`) as well as follow it with
+/// whitespace (`1. message`). The one exception is a digit straight after the
+/// delimiter: `1.5 million` and `1.2.3 message` are prose, because there is no
+/// way to tell them from a decimal or a version number. `bureau doctor` warns
+/// about the tight markers, since a Markdown reader shows those as text rather
+/// than as a list.
+#[must_use]
+pub fn ordered_marker(rest: &str) -> Option<(&str, &str)> {
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+
+    let after_digits = rest.get(digits..)?;
+    let delimiter = after_digits.chars().next()?;
+    if delimiter != '.' && delimiter != ')' {
+        return None;
+    }
+
+    // The marker is the digits plus the delimiter; if both were read, the
+    // text after it starts at the next byte.
+    let prefix = rest.get(..digits.saturating_add(1))?;
+    let tail = after_digits.get(1..)?;
+    let decimal = tail
+        .chars()
+        .next()
+        .is_some_and(|character| character.is_ascii_digit());
+
+    (!decimal).then_some((prefix, tail))
 }
 
 /// How many columns of indentation `whitespace` is, a tab advancing to the
@@ -842,21 +898,24 @@ const fn next_tab_stop(column: usize) -> usize {
 
 /// A bullet's marker, text and column.
 ///
-/// Any run of whitespace between the dash and the marker is accepted, so
-/// `- [x]`, `-[x]` and `-  [x]` are the same task. This is looser than
-/// `CommonMark` on purpose: a note that a stricter reader would render as a
-/// paragraph is still a task here, because the user wrote a marker on it.
-fn parse_bullet(tail: &str, column: usize) -> Bullet {
+/// Any run of whitespace between the list marker and the task marker is
+/// accepted, so `- [x]`, `-[x]`, `1. [x]` and `1.[x]` are the same task. This
+/// is looser than `CommonMark` on purpose: a note that a stricter reader would
+/// render as a paragraph is still a task here, because the user wrote a marker
+/// on it.
+fn parse_bullet(prefix: &str, tail: &str, column: usize) -> Bullet {
     let (_, rest) = split_indent(tail);
 
     match marker(rest) {
         Some((state, text)) => Bullet {
             marker: Some(state),
+            prefix: prefix.to_owned(),
             text: bullet_text(text),
             column,
         },
         None => Bullet {
             marker: None,
+            prefix: prefix.to_owned(),
             text: rest.trim_end_matches('\n').to_owned(),
             column,
         },
@@ -927,18 +986,18 @@ fn render_bullet(node: &Node, section: Section, palette: Palette) -> String {
     // offset is exactly what this module does not do.
     let marker = style.paint(&format!("[{}]", state.symbol()));
     if node.text.is_empty() {
-        format!("- {marker}")
+        format!("{} {marker}", node.prefix)
     } else {
-        format!("- {marker} {}", node.text)
+        format!("{} {marker} {}", node.prefix, node.text)
     }
 }
 
 /// One node's bullet as plain text, which is what the context style paints.
 fn plain_bullet(node: &Node) -> String {
     match node.marker {
-        Some(state) if node.text.is_empty() => format!("- [{}]", state.symbol()),
-        Some(state) => format!("- [{}] {}", state.symbol(), node.text),
-        None => format!("- {}", node.text),
+        Some(state) if node.text.is_empty() => format!("{} [{}]", node.prefix, state.symbol()),
+        Some(state) => format!("{} [{}] {}", node.prefix, state.symbol(), node.text),
+        None => format!("{} {}", node.prefix, node.text),
     }
 }
 
@@ -1048,6 +1107,132 @@ mod tests {
         assert_eq!(rendered("-[x] Done\n", Section::Finished), expected);
         assert_eq!(rendered("-  [x] Done\n", Section::Finished), expected);
         assert_eq!(rendered("-\t[x] Done\n", Section::Finished), expected);
+    }
+
+    #[test]
+    fn accepts_numbered_markers_with_or_without_space() {
+        let expected = lines(&["1. [x] Done"]);
+
+        assert_eq!(rendered("1. [x] Done\n", Section::Finished), expected);
+        assert_eq!(rendered("1.[x] Done\n", Section::Finished), expected);
+        assert_eq!(
+            rendered("1)  [x] Done\n", Section::Finished),
+            lines(&["1) [x] Done"])
+        );
+        assert_eq!(rendered("1.\t[x] Done\n", Section::Finished), expected);
+    }
+
+    #[test]
+    fn a_numbered_marker_keeps_every_digit() {
+        assert_eq!(
+            rendered("10.[x] Done\n", Section::Finished),
+            lines(&["10. [x] Done"])
+        );
+        assert_eq!(
+            rendered("007) [x] Done\n", Section::Finished),
+            lines(&["007) [x] Done"])
+        );
+    }
+
+    #[test]
+    fn numbered_tasks_nest_under_a_dash_task_and_keep_their_numbers() {
+        let content = "\
+- [ ] task
+  1. [ ] task1
+  2. [ ] task2
+  3. [ ] task3
+";
+        let expected = lines(&[
+            "- [ ] task",
+            "  1. [ ] task1",
+            "  2. [ ] task2",
+            "  3. [ ] task3",
+        ]);
+
+        assert_eq!(rendered(content, Section::Actionable), expected);
+    }
+
+    #[test]
+    fn skipped_numbers_are_not_renumbered() {
+        // `--all` off, so the finished `3.` is left out: the next task keeps
+        // the number it was written with rather than closing the gap.
+        let content = "- [ ] a\n  1. [ ] one\n  3. [x] three\n  7. [ ] seven\n";
+        let expected = lines(&["- [ ] a", "  1. [ ] one", "  7. [ ] seven"]);
+
+        assert_eq!(rendered(content, Section::Actionable), expected);
+    }
+
+    #[test]
+    fn a_numbered_prose_bullet_parents_a_task() {
+        let content = "1. Context\n  1. [ ] task\n";
+        let expected = lines(&["1. Context", "  1. [ ] task"]);
+
+        assert_eq!(rendered(content, Section::Actionable), expected);
+    }
+
+    #[test]
+    fn a_bare_number_marker_is_nothing() {
+        assert_eq!(rendered("1.\n", Section::Actionable), Vec::<String>::new());
+        assert_eq!(
+            rendered("1.   \n", Section::Actionable),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn decimal_prose_is_not_a_numbered_bullet() {
+        // A digit straight after the delimiter is prose, not a marker:
+        // `1.5 million` and `1.2.3 notes` have no space to separate them from
+        // a decimal or a version.
+        assert_eq!(
+            rendered("1.5 million things\n", Section::Actionable),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            rendered("1.2.3 notes\n", Section::Actionable),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            rendered("2026.09.20 notes\n", Section::Actionable),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_numbered_empty_marker_is_a_task() {
+        assert_eq!(rendered("1.[ ]\n", Section::Actionable), lines(&["1. [ ]"]));
+        assert_eq!(
+            rendered("1. [o]\n", Section::Actionable),
+            lines(&["1. [o]"])
+        );
+    }
+
+    #[test]
+    fn a_tight_dash_bullet_parents_a_task() {
+        let content = "-message\n  - [ ] child\n";
+        let expected = lines(&["- message", "  - [ ] child"]);
+
+        assert_eq!(rendered(content, Section::Actionable), expected);
+    }
+
+    #[test]
+    fn a_tight_numbered_bullet_parents_a_task() {
+        let content = "1.message\n  - [ ] child\n";
+        let expected = lines(&["1. message", "  - [ ] child"]);
+
+        assert_eq!(rendered(content, Section::Actionable), expected);
+    }
+
+    #[test]
+    fn a_tight_paren_marker_follows_the_same_rule() {
+        let content = "1)message\n  - [ ] child\n";
+        let expected = lines(&["1) message", "  - [ ] child"]);
+
+        assert_eq!(rendered(content, Section::Actionable), expected);
+        assert_eq!(
+            rendered("1)2 notes\n", Section::Actionable),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -1781,6 +1966,17 @@ just prose
     }
 
     #[test]
+    fn colour_marks_a_numbered_tasks_marker() {
+        let content = "1. [ ] task\n";
+        let expected = lines(&["1. \x1b[34m[ ]\x1b[0m task"]);
+
+        assert_eq!(
+            rendered_in(content, Section::Actionable, Scope::Actions, Palette::ON),
+            expected
+        );
+    }
+
+    #[test]
     fn colour_off_prints_exactly_the_plain_lines() {
         let content = "- [o] A\n  - [x] B\n    - [ ] C\n- prose\n";
 
@@ -1803,6 +1999,22 @@ just prose
     fn render_all_prints_every_bullet_in_document_order_and_plain() {
         let content = "- prose\n  - [ ] todo\n- [x] done\n    - [o] almost\n";
         let expected = lines(&["- prose", "  - [ ] todo", "- [x] done", "  - [o] almost"]);
+
+        assert_eq!(Tree::parse(content).render_all(), expected);
+    }
+
+    #[test]
+    fn render_all_keeps_numbered_bullets_and_their_numbers() {
+        let content = "1. prose\n  1. [ ] todo\n- [x] done\n";
+        let expected = lines(&["1. prose", "  1. [ ] todo", "- [x] done"]);
+
+        assert_eq!(Tree::parse(content).render_all(), expected);
+    }
+
+    #[test]
+    fn render_all_prints_tight_markers_with_their_space() {
+        let content = "-message\n1.message\n  1.[ ] task\n";
+        let expected = lines(&["- message", "1. message", "  1. [ ] task"]);
 
         assert_eq!(Tree::parse(content).render_all(), expected);
     }
@@ -1900,6 +2112,32 @@ just prose
         // Nesting counts the tab as four display columns; an editor's `%c`
         // counts it as one byte, which is what the location must say.
         assert_eq!(positions.first().map(|position| position.column), Some(2));
+    }
+
+    #[test]
+    fn positions_print_numbered_tasks_with_their_own_marker() {
+        let content = "- [ ] task\n  1. [ ] task1\n";
+        let positions = Outline::parse(content).positions(
+            SourceKind::Dossier,
+            Section::Actionable,
+            Scope::Actions,
+        );
+
+        assert_eq!(
+            positions,
+            vec![
+                Position {
+                    line: 1,
+                    column: 1,
+                    text: "- [ ] task".to_owned(),
+                },
+                Position {
+                    line: 2,
+                    column: 3,
+                    text: "1. [ ] task1".to_owned(),
+                },
+            ]
+        );
     }
 
     #[test]

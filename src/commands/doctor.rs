@@ -302,7 +302,7 @@ mod tests {
         scratch
             .write(
                 "dossiers/1 - markers.md",
-                "## Worklog\n- [X] maybe\n* [ ] star\n1. [x] ordered\n",
+                "## Worklog\n- [X] maybe\n* [ ] star\n+ [x] plus\n",
             )
             .unwrap();
 
@@ -313,9 +313,49 @@ mod tests {
             "{output}"
         );
         assert!(
-            output.contains("Warning: task marker on a bullet"),
+            output.contains("Warning: task marker on a '*' or '+' bullet"),
             "{output}"
         );
+        assert!(!errors);
+    }
+
+    #[test]
+    fn numbered_tasks_are_real_tasks_to_doctor() {
+        let scratch = Scratch::new("doctor-numbered-tasks").unwrap();
+        scratch
+            .write(
+                "dossiers/1 - numbered.md",
+                "## Worklog\n1. [ ] numbered\n2. [x] done\n",
+            )
+            .unwrap();
+
+        let (output, errors) = run_plain(&scratch);
+
+        assert!(output.contains("No formatting issues found"), "{output}");
+        assert!(!output.contains("task marker on a"), "{output}");
+        assert!(!errors);
+    }
+
+    #[test]
+    fn tight_list_markers_warn_about_the_missing_space() {
+        let scratch = Scratch::new("doctor-tight-markers").unwrap();
+        scratch
+            .write(
+                "dossiers/1 - tight.md",
+                "## Worklog\n-message\n1.message\n-[x] done\n1.[ ] task\n- [ ] spaced\n1.5 million\n---\n",
+            )
+            .unwrap();
+
+        let (output, errors) = run_plain(&scratch);
+
+        assert_eq!(
+            output
+                .matches("Warning: list marker is missing its space")
+                .count(),
+            4,
+            "{output}"
+        );
+        assert!(!output.contains("tight.md:7:1:"), "{output}");
         assert!(!errors);
     }
 
