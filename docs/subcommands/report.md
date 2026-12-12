@@ -539,9 +539,9 @@ IO at the edge in `commands/report.rs`.
 
 | File | Change |
 |---|---|
-| `src/report.rs` | The `Input`/`Day` model, grouping, the quiet-day runs and rendering: pure functions over `&str`, in the style of `src/tasks.rs`. `days` builds the period and fills it when asked; `render` takes the palette and paints only the structure. |
+| `src/report.rs` | The `Input`/`Day` model, grouping, and rendering: pure functions over `&str`, in the style of `src/tasks.rs`. `days` keeps only the days with work; `render` computes the gaps between them and the period's ends and paints only the structure. |
 | `src/date.rs` | `parse` and `range`: the plain-English grammar and the calendar arithmetic, shared by report and `worklog --date`. |
-| `src/commands/report.rs` | Repository root, source discovery (sealed included), entries, the fill policy (both kinds, through `--to`), future warnings, the injected differ and picker, printing. The `run`/`run_in` split from `commands/tasks.rs`. |
+| `src/commands/report.rs` | Repository root, source discovery (sealed included), entries, future warnings, the injected differ and picker, printing. The `run`/`run_in` split from `commands/tasks.rs`. |
 | `src/git.rs` | `version`/`follows_renames`, `has_head`, `last_commit`, `empty_tree` and the pinned `diff`. |
 | `src/cli.rs` | `Command::Report(ReportArgs)`. |
 | `src/commands/mod.rs` | One `match` arm. |
@@ -563,12 +563,11 @@ Pure (`src/report.rs`, `src/date.rs`):
   included, `--no-diff`, the fold markers, the computed fence (a diff holding a
   fence line of its own keeps it inside the block), the first-appearance order
   of the diff blocks, and CRLF.
-- The period fill: every date through `--to` and nothing past it, a single
-  quiet day without a count, a run with an inclusive count, leading and
-  trailing gaps, a future `--to` filled like any other, a count across a year
-  boundary, entry-backed quiet days joining a gap, a filtered report's single
-  gap and run scoped to its dossier, and a present-only view dropping quiet
-  days.
+- The sparse day list: only days with work are kept, however long the period;
+  `render` computes the leading, interior and trailing gaps, a single gap
+  without a count, a run with an inclusive count, a future `--to` gap, a count
+  across a year boundary, a leap day, entry-backed quiet days joining a gap,
+  and a filtered report's single gap and run scoped to its dossier.
 - The entry extractor: its sections demoted one level, a nested section keeping
   its parent, an empty section dropped, the `# <date>` title and the
   `## Worked on Dossiers` index dropped, and no `\r` reaching the output.
@@ -592,12 +591,12 @@ Command (`src/commands/report.rs`):
   one warning per supplied future endpoint. A filter that matches nothing
   remains an error.
 - A worklog day with no entry reports on its own; a workless entry and a
-  worklog heading with nothing under it are quiet and join a gap. An unfiltered
-  report fills holes and the leading/trailing days; a filtered report fills too,
-  with dossier-scoped markers, and future days are filled like any other. A
-  repository with no tracked `.md` directly under `dossiers/` or `entries/` is
-  an error; one missing notes directory is fine when the other has a tracked
-  note.
+  worklog heading with nothing under it are quiet and become gaps. An
+  unfiltered report shows holes and leading/trailing days as gaps; a filtered
+  report does the same with dossier-scoped markers, and future days are gaps
+  too. A repository with no tracked `.md` directly under `dossiers/` or
+  `entries/` is an error; one missing notes directory is fine when the other
+  has a tracked note.
 - The differ is **injected into `run_in`**, the way the picker and the prompt
   are, so command tests supply placeholders instead of calling git and do not
   depend on the installed git version. Useful fakes, as plain closures: one

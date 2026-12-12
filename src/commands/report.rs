@@ -63,8 +63,9 @@ pub fn run(args: &ReportArgs) -> Result<()> {
     let palette = style::for_stdout();
     let notes_tracked = git::has_tracked_markdown(&root, &[DOSSIERS_DIR, ENTRIES_DIR])?;
 
-    // A report with no diff section touches no commit and no tree, so the
-    // repository is not read at all: no HEAD check, no empty tree, no walk.
+    // A report with no diff section touches no commit and no tree: the
+    // tracked-notes check above reads the index, but there is no HEAD check, no
+    // empty tree, and no history walk.
     let has_head = if args.no_diff {
         true
     } else {
@@ -179,10 +180,9 @@ fn run_in(
         entries,
     };
 
-    // Both kinds of report cover the whole requested period. A future day is a
-    // normal quiet day: the report is a calendar, not a guess about how long
-    // today lasts. A filtered report's gap wording is scoped by `report::render`.
-    let days = report::days(&input, Some(to));
+    // The days are the days with work; `render` draws the gaps between them and
+    // the period's ends. A filtered report's gap wording is scoped there too.
+    let days = report::days(&input);
 
     let mut warnings = future_warnings(args, from, to, today);
     let (diffs, diff_warnings) = if args.no_diff {
@@ -1066,7 +1066,7 @@ mod tests {
     }
 
     #[test]
-    fn a_filtered_report_fills_with_a_dossier_scoped_marker() {
+    fn a_filtered_report_shows_scoped_gaps() {
         let scratch = with_dossier("report-filter-fills");
         let mut args = args();
         args.filter = Some("A".to_owned());
@@ -1092,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn a_future_to_is_filled_and_warns_once() {
+    fn a_future_to_is_a_gap_and_warns_once() {
         let scratch = Scratch::new("report-future-to").unwrap();
         let mut args = args();
         args.from = Some("2026-09-01".to_owned());
