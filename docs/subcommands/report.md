@@ -49,9 +49,9 @@ Rules:
   `(No work logged for this dossier ...)` -- and the command exits 0. A range
   with work but no diff is not an error.
 - **Future dates are allowed**: `--from` and `--to` may be after today. The
-  report fills those days like any other and exits 0. Each explicitly supplied
-  future endpoint gets one warning on stderr; `--date` gets one warning. The
-  machine's clock may be wrong, so the report does not refuse.
+  report fills those days like any other and exits 0. Each future endpoint gets
+  one warning on stderr, so a future one-day range gets two; `--date` gets one.
+  The machine's clock may be wrong, so the report does not refuse.
 - **A repository with no tracked notes is an error**: at least one `.md` file
   directly under `dossiers/` or `entries/` must be tracked by git. Untracked
   notes can be read from the working tree, but they do not make a reportable
@@ -170,9 +170,8 @@ claiming the whole day was empty. A run says
 
 Future dates are ordinary calendar days. `--from` and `--to` may be after
 today; the report fills them and says no work was logged. `--to` defaults to
-`--from` when only a future `--from` is given. Each supplied future endpoint
-warns on stderr, because the machine's clock may be wrong, but the exit code is
-0.
+`--from` when only a future `--from` is given. Each future endpoint warns on
+stderr, because the machine's clock may be wrong, but the exit code is 0.
 
 Git time does not define the period. This matters because
 `bureau worklog --date` exists precisely to **backfill**: a line dated three
@@ -588,8 +587,8 @@ Command (`src/commands/report.rs`):
 
 - A period with no work is a report: its days are gaps, for a single day or a
   range, unfiltered or dossier-scoped. Future endpoints are reports too, with
-  one warning per supplied future endpoint. A filter that matches nothing
-  remains an error.
+  one warning per future endpoint and two for a future one-day range. A filter
+  that matches nothing remains an error.
 - A worklog day with no entry reports on its own; a workless entry and a
   worklog heading with nothing under it are quiet and become gaps. An
   unfiltered report shows holes and leading/trailing days as gaps; a filtered

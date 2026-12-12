@@ -201,8 +201,9 @@ fn run_in(
 /// Warnings for a report whose period reaches past today.
 ///
 /// Future dates are allowed: the machine's clock may be wrong, and a user may
-/// want to see the calendar ahead. Each explicitly supplied endpoint gets its
-/// own warning; `--date` names one day and gets one.
+/// want to see the calendar ahead. Each future endpoint gets its own warning;
+/// `--date` names one day and gets one. A future `--from` alone fills `--to`
+/// with that same day, so it gets two.
 fn future_warnings(
     args: &ReportArgs,
     from: NaiveDate,
@@ -218,10 +219,10 @@ fn future_warnings(
         return warnings;
     }
 
-    if args.from.is_some() && from > today {
+    if from > today {
         warnings.push(format!("--from {from} is after today"));
     }
-    if args.to.is_some() && to > today {
+    if to > today {
         warnings.push(format!("--to {to} is after today"));
     }
 
@@ -926,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn a_future_from_alone_is_a_one_day_report_with_one_warning() {
+    fn a_future_from_alone_is_a_one_day_report_with_two_warnings() {
         let scratch = Scratch::new("report-future-from").unwrap();
         let mut args = args();
         args.from = Some("2026-10-01".to_owned());
@@ -948,11 +949,17 @@ mod tests {
             output,
             "# Report for 2026-10-01\n\n\n## 2026-10-01 (Thursday)\n(No work logged)\n"
         );
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(
             warnings
                 .iter()
                 .any(|warning| warning.contains("--from 2026-10-01 is after today")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("--to 2026-10-01 is after today")),
             "{warnings:?}"
         );
     }

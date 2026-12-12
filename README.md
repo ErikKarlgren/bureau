@@ -149,7 +149,7 @@ to today (or to a future `--from`), and `--filter` narrows the report to one
 dossier. A filtered report keeps the same calendar, with each gap scoped to that
 dossier. A period with no work prints its gaps rather than failing; a repository
 with no tracked dossiers or entries is an error. Future dates are allowed, with
-a warning for each future date you give. The report never writes anything, prints
+a warning for each future endpoint. The report never writes anything, prints
 plain text on stdout, and is meant to be piped into a file or an LLM —
 `--no-diff` leaves it as the daily work alone, and warnings go to stderr. Sealed
 dossiers are still included: a seal hides a dossier from `tasks`, not from
