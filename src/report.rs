@@ -460,46 +460,6 @@ fn fence_width(body: &str) -> usize {
     longest.saturating_add(1).max(3)
 }
 
-/// Whether any day has anything to print.
-///
-/// A report's list now includes quiet days so gaps can be shown, so this is
-/// what tells such a day apart from a period with work in it. A period with no
-/// work at all is refused before [`render`] ever sees it.
-#[must_use]
-pub fn has_work(days: &[Day]) -> bool {
-    days.iter().any(|day| !is_quiet(day))
-}
-
-/// Why a report with no work at all is an error, worded for how it was asked.
-///
-/// An unfiltered report reads the entries, so it can tell "you never wrote an
-/// entry" from "the entry you wrote holds no work". A filtered report never
-/// reads them -- it is about one dossier -- so it says only that there is no
-/// work, and never mentions entries it did not look at. A one-day period is
-/// named as a day however it was asked for, `--from`/`--to` included.
-#[must_use]
-pub fn nothing_to_report(
-    from: NaiveDate,
-    to: NaiveDate,
-    filtered: bool,
-    any_entry: bool,
-) -> String {
-    if filtered {
-        return if from == to {
-            format!("no work in {from}")
-        } else {
-            format!("no work in the period {from} to {to}")
-        };
-    }
-
-    match (from == to, any_entry) {
-        (true, true) => format!("Entry found for {from} but no work found"),
-        (true, false) => format!("No entry found for {from}"),
-        (false, true) => format!("All entries from {from} to {to} contain no work"),
-        (false, false) => format!("No entries found from {from} to {to}"),
-    }
-}
-
 /// One day's dossier indices, in the order they print.
 ///
 /// A dossier the day's entry links keeps the order the entry links it in; one
@@ -1175,7 +1135,6 @@ mod tests {
             days.first().unwrap().dossiers,
             Vec::<(String, Vec<String>)>::new()
         );
-        assert!(!has_work(&days));
     }
 
     #[test]
@@ -1188,7 +1147,6 @@ mod tests {
         assert_eq!(days.len(), 1);
         assert!(days.first().unwrap().entry.is_empty());
         assert!(days.first().unwrap().dossiers.is_empty());
-        assert!(!has_work(&days));
     }
 
     #[test]
@@ -1224,56 +1182,26 @@ mod tests {
         let built = input(vec![dossier("A", &[(first, "- did A\n")])], &[]);
         let days = present(&built);
 
-        assert!(has_work(&days));
+        assert!(!days.is_empty());
         let output = render(built.from, built.to, &days, &[], None, Palette::OFF);
         assert!(!output.contains("No work logged"), "{output}");
     }
 
     #[test]
-    fn names_what_a_report_with_no_work_is_missing() {
-        let from = date(2026, 9, 1);
-        let to = date(2026, 9, 30);
-
-        assert_eq!(
-            nothing_to_report(from, to, false, false),
-            "No entries found from 2026-09-01 to 2026-09-30"
-        );
-        assert_eq!(
-            nothing_to_report(from, to, false, true),
-            "All entries from 2026-09-01 to 2026-09-30 contain no work"
-        );
-        assert_eq!(
-            nothing_to_report(from, from, false, false),
-            "No entry found for 2026-09-01"
-        );
-        assert_eq!(
-            nothing_to_report(from, from, false, true),
-            "Entry found for 2026-09-01 but no work found"
-        );
-    }
-
-    #[test]
-    fn a_filtered_report_never_mentions_entries() {
-        let from = date(2026, 9, 1);
-        let to = date(2026, 9, 30);
-
-        assert_eq!(
-            nothing_to_report(from, to, true, true),
-            "no work in the period 2026-09-01 to 2026-09-30"
-        );
-        assert_eq!(
-            nothing_to_report(from, from, true, true),
-            "no work in 2026-09-01"
-        );
-    }
-
-    #[test]
-    fn a_period_with_no_notes_at_all_has_no_work() {
+    fn a_period_with_no_notes_at_all_is_one_gap() {
         let built = input(vec![dossier("A", &[])], &[]);
         let days = filled(&built);
 
+        let output = render(built.from, built.to, &days, &[], None, Palette::OFF);
+
         assert_eq!(days.len(), 30);
-        assert!(!has_work(&days));
+        assert!(
+            output.contains(
+                "## 2026-09-01 (Tuesday) to 2026-09-30 (Wednesday)\n\
+                 (No work logged over 30 days)\n"
+            ),
+            "{output}"
+        );
     }
 
     #[test]

@@ -44,14 +44,11 @@ Rules:
 
 - `<date>` and `--from`/`--to` are mutually exclusive; clap enforces it.
 - `--from` later than `--to` is an error.
-- **A report with no work at all is an error** (exit 1), not an empty report. An
-  unfiltered report names what is missing: `No entry found for <date>` /
-  `No entries found from <from> to <to>` when the period has no entry file, and
-  `Entry found for <date> but no work found` / `All entries from <from> to
-  <to> contain no work` when it has entries but nothing in them. A `--filter`ed
-  report never reads entries, so it keeps the older wording: `no work in
-  <date>` / `no work in the period <from> to <to>`. A range with work but no
-  diff is not an error.
+- **A report with no work is still a report**: the period's days are gaps --
+  unfiltered `(No work logged ...)`, filtered
+  `(No work logged for this dossier ...)` -- and the command exits 0. A period
+  that starts after today is an error: the days have not happened. A range with
+  work but no diff is not an error.
 - `--filter` matching nothing is an error; matching several opens the picker,
   as it does everywhere else. Reuse `commands/selection.rs` rather than
   re-deciding.
@@ -163,7 +160,8 @@ claiming the whole day was empty. A run says
 `(No work logged for this dossier over <n> days)`.
 
 If `--to` is in the future, the title still names the requested range, but the
-body stops at today. A future day is not a gap; it simply has not happened.
+body stops at today. A future day is not a gap; it simply has not happened. A
+period that starts after today has no day to report at all, so it is an error.
 
 Git time does not define the period. This matters because
 `bureau worklog --date` exists precisely to **backfill**: a line dated three
@@ -453,15 +451,10 @@ when `--to` is in the future. The resolved dates are printed. To keep that true:
   *action*, not out of *history*: a dossier sealed during the period is exactly
   what the report should show. `sources::read_dossiers` drops sealed files, so
   the report reads `read_markdown` and keeps sealed sources.
-- **No work at all in the range:** an error, named by what is missing. An
-  unfiltered report says `No entry found for <date>` / `No entries found from
-  <from> to <to>` when there is no entry file in the period, and `Entry found
-  for <date> but no work found` / `All entries from <from> to <to> contain no
-  work` when there are entries but nothing in them. A `--filter`ed report says
-  `no work in <date>` / `no work in the period <from> to <to>`, because it
-  never reads entries. A one-day period is named as a day even when it was
-  asked for with `--from`/`--to`. Filling does not change this: a period with
-  only quiet days is still an error, not a long gap.
+- **No work at all in the range:** a valid report: its days are gaps, unfiltered
+  or dossier-scoped, and the command exits 0.
+- **A period that starts after today:** an error, because there is no day to
+  report. A `--to` in the future is fine; the body stops at today.
 - **A period with some work in it:** its quiet days are gaps. Leading and
   trailing quiet days are included, and a run of them is one range block. A
   quiet day with an entry file and one with no entry file join the same gap.
@@ -577,10 +570,9 @@ Pure (`src/report.rs`, `src/date.rs`):
 
 Command (`src/commands/report.rs`):
 
-- The four no-work messages, one test each, for a single day and for a range:
-  no entry file, and entry files holding no work. Also that a one-day
-  `--from`/`--to` period is named as a day, and that a `--filter`ed report
-  keeps the `no work` wording.
+- A period with no work is a report: its days are gaps, for a single day or a
+  range, unfiltered or dossier-scoped. A period that starts after today is an
+  error. A filter that matches nothing remains an error.
 - A worklog day with no entry reports on its own; a workless entry and a
   worklog heading with nothing under it are quiet and join a gap. An unfiltered
   report fills holes and the leading/trailing days; a filtered report fills too,

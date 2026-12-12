@@ -55,8 +55,8 @@ type DiffSection = (Vec<(String, Changes)>, Vec<String>);
 /// # Errors
 ///
 /// Fails when the repository root cannot be found, when a date cannot be read,
-/// when the filter matches nothing, when the picker is cancelled, or when the
-/// report would hold no work at all.
+/// when the period starts after today, when the filter matches nothing, or when
+/// the picker is cancelled.
 pub fn run(args: &ReportArgs) -> Result<()> {
     let root = git::toplevel()?;
     let today = Local::now().date_naive();
@@ -98,6 +98,16 @@ fn run_in(
         args.to.as_deref(),
         today,
     )?;
+
+    // A report can only cover days that have happened. `--to` may be in the
+    // future: the body stops at today. A period that starts after today has
+    // nothing to cover at all, not even a gap, so it is refused.
+    if from > today {
+        if from == to {
+            bail!("the day {from} is after today");
+        }
+        bail!("the period {from} to {to} starts after today");
+    }
 
     // The report looks at every dossier, sealed ones included: a seal hides a
     // dossier from action, not from history.
@@ -170,12 +180,6 @@ fn run_in(
     // work. A filtered report's gap wording is scoped by `report::render`.
     let fill_to = Some(today.min(to));
     let days = report::days(&input, fill_to);
-    if !report::has_work(&days) {
-        bail!(
-            "{}",
-            report::nothing_to_report(from, to, selected.is_some(), !input.entries.is_empty())
-        );
-    }
 
     let (diffs, warnings) = if args.no_diff {
         (Vec::new(), Vec::new())
@@ -719,55 +723,44 @@ mod tests {
     }
 
     #[test]
-    fn no_entries_in_the_period_is_an_error() {
+    fn a_period_with_no_work_is_a_report() {
         let scratch = Scratch::new("report-empty").unwrap();
 
-        let error = run_report(&scratch, &args()).unwrap_err();
+        let (output, warnings) = run_report(&scratch, &args()).unwrap();
 
+        assert!(warnings.is_empty(), "{warnings:?}");
         assert!(
-            error
-                .to_string()
-                .contains("No entries found from 2026-09-01 to 2026-09-30"),
-            "{error}"
+            output.starts_with("# Report from 2026-09-01 to 2026-09-30\n"),
+            "{output}"
         );
+        assert!(
+            output.contains(
+                "## 2026-09-01 (Tuesday) to 2026-09-30 (Wednesday)\n\
+                 (No work logged over 30 days)\n"
+            ),
+            "{output}"
+        );
+        assert!(!output.contains("## Git diff"), "{output}");
     }
 
     #[test]
-    fn a_single_day_with_no_entry_names_the_day() {
+    fn a_single_day_with_no_work_is_a_report() {
         let scratch = Scratch::new("report-empty-day").unwrap();
         let mut args = args();
         args.from = None;
         args.to = None;
         args.date = Some("2026-09-20".to_owned());
 
-        let error = run_report(&scratch, &args).unwrap_err();
+        let (output, _) = run_report(&scratch, &args).unwrap();
 
-        assert!(
-            error.to_string().contains("No entry found for 2026-09-20"),
-            "{error}"
-        );
-        assert!(!error.to_string().contains("period"), "{error}");
-    }
-
-    #[test]
-    fn a_period_whose_entries_are_all_workless_is_an_error() {
-        let scratch = Scratch::new("report-entries-empty").unwrap();
-        scratch
-            .write("entries/2026-09-20.md", "# 2026-09-20\n\n## Notes\n- \n")
-            .unwrap();
-
-        let error = run_report(&scratch, &args()).unwrap_err();
-
-        assert!(
-            error
-                .to_string()
-                .contains("All entries from 2026-09-01 to 2026-09-30 contain no work"),
-            "{error}"
+        assert_eq!(
+            output,
+            "# Report for 2026-09-20\n\n\n## 2026-09-20 (Sunday)\n(No work logged)\n"
         );
     }
 
     #[test]
-    fn a_single_workless_entry_names_the_entry() {
+    fn a_workless_entry_is_a_report() {
         let scratch = Scratch::new("report-entry-empty").unwrap();
         scratch
             .write("entries/2026-09-20.md", "# 2026-09-20\n\n## Notes\n- \n")
@@ -777,30 +770,63 @@ mod tests {
         args.to = None;
         args.date = Some("2026-09-20".to_owned());
 
-        let error = run_report(&scratch, &args).unwrap_err();
+        let (output, _) = run_report(&scratch, &args).unwrap();
+
+        assert_eq!(
+            output,
+            "# Report for 2026-09-20\n\n\n## 2026-09-20 (Sunday)\n(No work logged)\n"
+        );
+    }
+
+    #[test]
+    fn a_period_that_starts_after_today_is_an_error() {
+        let scratch = Scratch::new("report-future-period").unwrap();
+        let mut args = args();
+        args.from = Some("2026-10-01".to_owned());
+        args.to = Some("2026-10-31".to_owned());
+
+        let error = run_in(
+            scratch.path(),
+            &args,
+            Palette::OFF,
+            date(2026, 9, 30),
+            &named,
+            no_picker,
+        )
+        .unwrap_err();
 
         assert!(
             error
                 .to_string()
-                .contains("Entry found for 2026-09-20 but no work found"),
+                .contains("the period 2026-10-01 to 2026-10-31 starts after today"),
             "{error}"
         );
     }
 
     #[test]
-    fn a_one_day_range_uses_the_single_day_wording() {
-        let scratch = Scratch::new("report-one-day-empty").unwrap();
+    fn a_single_future_day_is_an_error() {
+        let scratch = Scratch::new("report-future-day").unwrap();
         let mut args = args();
-        args.from = Some("2026-09-20".to_owned());
-        args.to = Some("2026-09-20".to_owned());
+        args.from = None;
+        args.to = None;
+        args.date = Some("2026-10-01".to_owned());
 
-        let error = run_report(&scratch, &args).unwrap_err();
+        let error = run_in(
+            scratch.path(),
+            &args,
+            Palette::OFF,
+            date(2026, 9, 30),
+            &named,
+            no_picker,
+        )
+        .unwrap_err();
 
         assert!(
-            error.to_string().contains("No entry found for 2026-09-20"),
+            error
+                .to_string()
+                .contains("the day 2026-10-01 is after today"),
             "{error}"
         );
-        assert!(!error.to_string().contains("period"), "{error}");
     }
 
     #[test]
@@ -972,7 +998,7 @@ mod tests {
     }
 
     #[test]
-    fn a_filtered_report_keeps_the_no_work_wording() {
+    fn a_filtered_report_with_no_work_is_a_report() {
         let scratch = Scratch::new("report-filter-empty").unwrap();
         scratch
             .write("dossiers/A.md", "# A\n\n## Worklog\n")
@@ -980,14 +1006,20 @@ mod tests {
         let mut args = args();
         args.filter = Some("A".to_owned());
 
-        let error = run_report(&scratch, &args).unwrap_err();
+        let (output, _) = run_report(&scratch, &args).unwrap();
 
         assert!(
-            error
-                .to_string()
-                .contains("no work in the period 2026-09-01 to 2026-09-30"),
-            "{error}"
+            output.starts_with("# Report from 2026-09-01 to 2026-09-30\n\nDossier: A\n"),
+            "{output}"
         );
+        assert!(
+            output.contains(
+                "## 2026-09-01 (Tuesday) to 2026-09-30 (Wednesday)\n\
+                 (No work logged for this dossier over 30 days)\n"
+            ),
+            "{output}"
+        );
+        assert!(!output.contains("(No work logged)\n"), "{output}");
     }
 
     #[test]
