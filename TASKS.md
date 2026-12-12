@@ -90,6 +90,9 @@
 ## doctor
 
 - [ ] `bureau doctor` follow-ups:
+      - Warn on every broken link to a local file, in every note. Doctor
+        checks inline links today; audit reference links and any other link
+        form so no local target can go unchecked.
       - `--strict`, so warnings can fail a CI or pre-commit run.
       - An ignore/suppression mechanism, before the rule set grows further.
       - Revisit the missing `## Worked on Dossiers` warning: it is currently
