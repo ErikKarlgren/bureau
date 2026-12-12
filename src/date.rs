@@ -42,8 +42,8 @@ impl Unit {
 ///
 /// Fails when `text` is not `YYYY-MM-DD`, `today`, `yesterday`, or a relative
 /// form such as `a week ago` or `3 months ago`. Future forms are refused
-/// rather than quietly accepted: a report about the future is empty by
-/// construction, and saying so beats printing nothing.
+/// because the vocabulary is past-facing; an explicit ISO date may be in the
+/// future, and the report warns about it.
 pub fn parse(text: &str, today: NaiveDate) -> Result<NaiveDate> {
     let normalised = normalise(text);
 
@@ -69,7 +69,9 @@ pub fn parse(text: &str, today: NaiveDate) -> Result<NaiveDate> {
 
 /// The inclusive range the arguments describe, oldest first.
 ///
-/// `<date>` is one day; without it, `--from` and `--to` each default to today.
+/// `<date>` is one day; without it, `--from` defaults to today and `--to`
+/// defaults to today, or to `--from` when that is in the future (a future
+/// lower bound alone names that day).
 ///
 /// # Errors
 ///
@@ -86,7 +88,14 @@ pub fn range(
     }
 
     let start = from.map_or(Ok(today), |text| parse(text, today))?;
-    let end = to.map_or(Ok(today), |text| parse(text, today))?;
+    let end = match to {
+        Some(text) => parse(text, today)?,
+        // A lower bound alone runs to today. When that bound is in the future
+        // there is no today side to run to, so it names that one day instead
+        // of producing a backwards range.
+        None if start > today => start,
+        None => today,
+    };
 
     if start > end {
         bail!("'--from {start}' is after '--to {end}'");
@@ -310,6 +319,18 @@ mod tests {
         assert_eq!(
             range(None, Some("a week ago"), Some("yesterday"), today()).unwrap(),
             (date(2026, 9, 25), date(2026, 10, 1))
+        );
+    }
+
+    #[test]
+    fn a_future_from_alone_is_that_one_day() {
+        assert_eq!(
+            range(None, Some("2026-10-05"), None, today()).unwrap(),
+            (date(2026, 10, 5), date(2026, 10, 5))
+        );
+        assert_eq!(
+            range(None, Some("2026-10-05"), Some("2026-10-07"), today()).unwrap(),
+            (date(2026, 10, 5), date(2026, 10, 7))
         );
     }
 

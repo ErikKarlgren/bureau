@@ -35,7 +35,7 @@ bureau report [<date>] [--from <date>] [--to <date>] [--no-diff]
 |---|---|
 | `<date>` | One day, in plain English or `YYYY-MM-DD`, e.g. `bureau report yesterday`, `bureau report 2026-09-20`. Expanded to `--from <date> --to <date>`. This is the common case: a single day's report. |
 | `--from <date>` | First day of the period, **inclusive**. Defaults to today when neither it nor `<date>` is given. |
-| `--to <date>` | Last day of the period, **inclusive**. Defaults to today. |
+| `--to <date>` | Last day of the period, **inclusive**. Defaults to today, or to `--from` when only a future `--from` is given. |
 | `--no-diff` | Omit the whole `## Git diff` section. |
 | `--filter <pattern>` | Restrict the report to one dossier. **The pattern is required** (unlike `tasks`), so it can never be mistaken for the `<date>` positional; `--menu` is how the picker is asked for. The matching rule is `bureau worklog`'s. |
 | `--menu` | Open the same picker. |
@@ -46,9 +46,12 @@ Rules:
 - `--from` later than `--to` is an error.
 - **A report with no work is still a report**: the period's days are gaps --
   unfiltered `(No work logged ...)`, filtered
-  `(No work logged for this dossier ...)` -- and the command exits 0. A period
-  that starts after today is an error: the days have not happened. A range with
-  work but no diff is not an error.
+  `(No work logged for this dossier ...)` -- and the command exits 0. A range
+  with work but no diff is not an error.
+- **Future dates are allowed**: `--from` and `--to` may be after today. The
+  report fills those days like any other and exits 0. Each explicitly supplied
+  future endpoint gets one warning on stderr; `--date` gets one warning. The
+  machine's clock may be wrong, so the report does not refuse.
 - **A repository with no tracked notes is an error**: at least one `.md` file
   under `dossiers/` or `entries/` must be tracked by git. Untracked notes can
   be read from the working tree, but they do not make a reportable repository
@@ -88,9 +91,9 @@ and `3 years ago` all parse. Singular and plural are both accepted whatever the
 number (`1 days ago` is not an error), matching how permissive the tasks
 grammar is. Human words stop at `ten`; digits are unbounded.
 
-**Future forms are not accepted** (`tomorrow`, `in a week`). A report about the
-future is empty by construction, and an error saying so is better than a blank
-report.
+**Future forms are not accepted** (`tomorrow`, `in a week`); use an explicit
+ISO date for a future day. A future date is allowed: the report fills it like
+any other day and warns that the machine's clock says it has not happened.
 
 Parsing is a **pure function** `parse_date(text, today) -> Result<NaiveDate>`
 (and a range wrapper). `today` is injected, so tests never depend on the clock.
@@ -134,8 +137,8 @@ vocabulary ever outgrows a closed grammar.
 ## Period model: worklog dates own the period
 
 The period is a set of **calendar days**. For an unfiltered report, every day
-from `--from` through `--to` is accounted for, up to today: a day is never
-invented after today, because it cannot yet be said to have no work. A day's
+from `--from` through `--to` is accounted for, future days included; a future
+day is filled and warned about like the future paragraph below says. A day's
 **work** is what it renders: the entry's bullets, or the `###` blocks of the
 dossiers that logged work that day.
 
@@ -149,7 +152,9 @@ and `(No work logged over <n> days)`, where `n` counts both endpoints.
 
 A day whose entry renders nothing and a day with no entry at all are both quiet
 and join the same gap: the report is about work, not about which file exists.
-`bureau doctor` is where a missing or empty entry is reported.
+The report does not diagnose why a day is quiet; that belongs to the notes'
+structure, which `bureau doctor` checks. A dedicated "entry has no work" check
+does not exist yet.
 
 The dossier worklog can be a day's only source. `bureau worklog --date <date>`
 creates the day's entry when it is missing, so a day that was logged through the
@@ -163,9 +168,11 @@ dossiers, so a quiet day says `(No work logged for this dossier)` rather than
 claiming the whole day was empty. A run says
 `(No work logged for this dossier over <n> days)`.
 
-If `--to` is in the future, the title still names the requested range, but the
-body stops at today. A future day is not a gap; it simply has not happened. A
-period that starts after today has no day to report at all, so it is an error.
+Future dates are ordinary calendar days. `--from` and `--to` may be after
+today; the report fills them and says no work was logged. `--to` defaults to
+`--from` when only a future `--from` is given. Each supplied future endpoint
+warns on stderr, because the machine's clock may be wrong, but the exit code is
+0.
 
 Git time does not define the period. This matters because
 `bureau worklog --date` exists precisely to **backfill**: a line dated three
@@ -428,8 +435,9 @@ which is why only the fence is computed.
 
 "Deterministic" is the goal, stated precisely: **the same repository state plus
 the same arguments produce byte-identical output.** The only time-dependent
-input is "today": it resolves relative dates, and it is where gap filling stops
-when `--to` is in the future. The resolved dates are printed. To keep that true:
+input is "today": it resolves relative dates and decides which dates count as
+future, and therefore warned about. The resolved dates are printed, and future
+days are filled like any other day. To keep that true:
 
 - no colour unless a terminal asked for it, and none in a pipe; no
   locale-dependent collation, no hash-map iteration order;
@@ -461,8 +469,9 @@ when `--to` is in the future. The resolved dates are printed. To keep that true:
   is fine as long as the other has a tracked note.
 - **No work at all in the range:** a valid report: its days are gaps, unfiltered
   or dossier-scoped, and the command exits 0.
-- **A period that starts after today:** an error, because there is no day to
-  report. A `--to` in the future is fine; the body stops at today.
+- **A future day:** an ordinary calendar day. The report fills it, warns on
+  stderr that it is after today, and exits 0. A future note still prints, as
+  does a future gap.
 - **A period with some work in it:** its quiet days are gaps. Leading and
   trailing quiet days are included, and a run of them is one range block. A
   quiet day with an entry file and one with no entry file join the same gap.
@@ -470,9 +479,6 @@ when `--to` is in the future. The resolved dates are printed. To keep that true:
   dossier)` / `(No work logged for this dossier over <n> days)`. It fills the
   period but never claims the day was globally empty, because it does not read
   entries or the other dossiers.
-- **A future day:** never filled. If `--to` is in the future, the body stops at
-  today; the title still names the requested range. A future day with a note of
-  its own still prints, because it is present.
 - **Weekends and holidays:** ordinary calendar days. The report does not guess
   anyone's working week; a workday calendar would be an opt-in later.
 - **`--no-diff`:** the `## Git diff` heading is not printed at all
@@ -535,7 +541,7 @@ IO at the edge in `commands/report.rs`.
 |---|---|
 | `src/report.rs` | The `Input`/`Day` model, grouping, the quiet-day runs and rendering: pure functions over `&str`, in the style of `src/tasks.rs`. `days` builds the period and fills it when asked; `render` takes the palette and paints only the structure. |
 | `src/date.rs` | `parse` and `range`: the plain-English grammar and the calendar arithmetic, shared by report and `worklog --date`. |
-| `src/commands/report.rs` | Repository root, source discovery (sealed included), entries, the fill policy (both kinds, up to today), the injected differ and picker, printing. The `run`/`run_in` split from `commands/tasks.rs`. |
+| `src/commands/report.rs` | Repository root, source discovery (sealed included), entries, the fill policy (both kinds, through `--to`), future warnings, the injected differ and picker, printing. The `run`/`run_in` split from `commands/tasks.rs`. |
 | `src/git.rs` | `version`/`follows_renames`, `has_head`, `last_commit`, `empty_tree` and the pinned `diff`. |
 | `src/cli.rs` | `Command::Report(ReportArgs)`. |
 | `src/commands/mod.rs` | One `match` arm. |
@@ -549,17 +555,20 @@ IO at the edge in `commands/report.rs`.
 Pure (`src/report.rs`, `src/date.rs`):
 
 - The date grammar: every accepted form, the boundaries of a range, an
-  invalid string, and an injected `today` so the tests never read the clock.
+  invalid string, the range defaults (a past `--from` alone runs to today, a
+  future one names that day), and an injected `today` so the tests never read
+  the clock.
 - Grouping by day, dossier order taken from an entry, the name-ascending
   fallback when the entry is missing, duplicate day headings, sealed sources
   included, `--no-diff`, the fold markers, the computed fence (a diff holding a
   fence line of its own keeps it inside the block), the first-appearance order
   of the diff blocks, and CRLF.
-- The period fill: every date through the fill date and nothing past it, a
-  single quiet day without a count, a run with an inclusive count, leading and
-  trailing gaps, a count across a year boundary, entry-backed quiet days
-  joining a gap, a filtered report's single gap and run scoped to its dossier,
-  and a present-only view dropping quiet days.
+- The period fill: every date through `--to` and nothing past it, a single
+  quiet day without a count, a run with an inclusive count, leading and
+  trailing gaps, a future `--to` filled like any other, a count across a year
+  boundary, entry-backed quiet days joining a gap, a filtered report's single
+  gap and run scoped to its dossier, and a present-only view dropping quiet
+  days.
 - The entry extractor: its sections demoted one level, a nested section keeping
   its parent, an empty section dropped, the `# <date>` title and the
   `## Worked on Dossiers` index dropped, and no `\r` reaching the output.
@@ -579,14 +588,15 @@ Pure (`src/report.rs`, `src/date.rs`):
 Command (`src/commands/report.rs`):
 
 - A period with no work is a report: its days are gaps, for a single day or a
-  range, unfiltered or dossier-scoped. A period that starts after today is an
-  error. A filter that matches nothing remains an error.
+  range, unfiltered or dossier-scoped. Future endpoints are reports too, with
+  one warning per supplied future endpoint. A filter that matches nothing
+  remains an error.
 - A worklog day with no entry reports on its own; a workless entry and a
   worklog heading with nothing under it are quiet and join a gap. An unfiltered
   report fills holes and the leading/trailing days; a filtered report fills too,
-  with dossier-scoped markers; filling stops at today. A repository with no
-  tracked `.md` under `dossiers/` or `entries/` is an error; one missing notes
-  directory is fine when the other has a tracked note.
+  with dossier-scoped markers, and future days are filled like any other. A
+  repository with no tracked `.md` under `dossiers/` or `entries/` is an error;
+  one missing notes directory is fine when the other has a tracked note.
 - The differ is **injected into `run_in`**, the way the picker and the prompt
   are, so command tests supply placeholders instead of calling git and do not
   depend on the installed git version. Useful fakes, as plain closures: one

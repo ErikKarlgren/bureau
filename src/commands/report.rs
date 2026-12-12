@@ -113,16 +113,6 @@ fn run_in(
         today,
     )?;
 
-    // A report can only cover days that have happened. `--to` may be in the
-    // future: the body stops at today. A period that starts after today has
-    // nothing to cover at all, not even a gap, so it is refused.
-    if from > today {
-        if from == to {
-            bail!("the day {from} is after today");
-        }
-        bail!("the period {from} to {to} starts after today");
-    }
-
     // The report looks at every dossier, sealed ones included: a seal hides a
     // dossier from action, not from history.
     let mut files = Files::new();
@@ -189,22 +179,53 @@ fn run_in(
         entries,
     };
 
-    // Both kinds of report account for the whole period, but neither invents a
-    // day that has not happened: a day after today cannot be said to have no
-    // work. A filtered report's gap wording is scoped by `report::render`.
-    let fill_to = Some(today.min(to));
-    let days = report::days(&input, fill_to);
+    // Both kinds of report cover the whole requested period. A future day is a
+    // normal quiet day: the report is a calendar, not a guess about how long
+    // today lasts. A filtered report's gap wording is scoped by `report::render`.
+    let days = report::days(&input, Some(to));
 
-    let (diffs, warnings) = if args.no_diff {
+    let mut warnings = future_warnings(args, from, to, today);
+    let (diffs, diff_warnings) = if args.no_diff {
         (Vec::new(), Vec::new())
     } else {
         collect_diffs(&days, &chosen, from, to, today, palette, differ)?
     };
+    warnings.extend(diff_warnings);
 
     Ok((
         report::render(from, to, &days, &diffs, scope.as_deref(), palette),
         warnings,
     ))
+}
+
+/// Warnings for a report whose period reaches past today.
+///
+/// Future dates are allowed: the machine's clock may be wrong, and a user may
+/// want to see the calendar ahead. Each explicitly supplied endpoint gets its
+/// own warning; `--date` names one day and gets one.
+fn future_warnings(
+    args: &ReportArgs,
+    from: NaiveDate,
+    to: NaiveDate,
+    today: NaiveDate,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+
+    if args.date.is_some() {
+        if from > today {
+            warnings.push(format!("the day {from} is after today"));
+        }
+        return warnings;
+    }
+
+    if args.from.is_some() && from > today {
+        warnings.push(format!("--from {from} is after today"));
+    }
+    if args.to.is_some() && to > today {
+        warnings.push(format!("--to {to} is after today"));
+    }
+
+    warnings
 }
 
 /// Ask the differ about every dossier in the report, in the order they print.
@@ -298,7 +319,7 @@ fn batch_diffs(
     let bases = git::last_commits(root, first.from, names.iter().map(String::as_str))?;
 
     // A period that ends in the past stops at the newest commit on or before
-    // its last day; a period that runs up to today stops at `HEAD`.
+    // its last day; a period that ends today or later stops at `HEAD`.
     let heads = if first.to < first.today {
         let after = first
             .to
@@ -827,13 +848,14 @@ mod tests {
     }
 
     #[test]
-    fn a_period_that_starts_after_today_is_an_error() {
+    fn a_future_period_is_a_report_with_two_warnings() {
         let scratch = Scratch::new("report-future-period").unwrap();
         let mut args = args();
         args.from = Some("2026-10-01".to_owned());
-        args.to = Some("2026-10-31".to_owned());
+        args.to = Some("2026-10-03".to_owned());
+        args.no_diff = true;
 
-        let error = run_in(
+        let (output, warnings) = run_in(
             scratch.path(),
             &args,
             Palette::OFF,
@@ -842,25 +864,44 @@ mod tests {
             &named,
             no_picker,
         )
-        .unwrap_err();
+        .unwrap();
 
         assert!(
-            error
-                .to_string()
-                .contains("the period 2026-10-01 to 2026-10-31 starts after today"),
-            "{error}"
+            output.contains("# Report from 2026-10-01 to 2026-10-03"),
+            "{output}"
+        );
+        assert!(
+            output.contains(
+                "## 2026-10-01 (Thursday) to 2026-10-03 (Saturday)\n\
+                 (No work logged over 3 days)\n"
+            ),
+            "{output}"
+        );
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("--from 2026-10-01 is after today")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("--to 2026-10-03 is after today")),
+            "{warnings:?}"
         );
     }
 
     #[test]
-    fn a_single_future_day_is_an_error() {
+    fn a_single_future_day_is_a_report_with_one_warning() {
         let scratch = Scratch::new("report-future-day").unwrap();
         let mut args = args();
         args.from = None;
         args.to = None;
         args.date = Some("2026-10-01".to_owned());
+        args.no_diff = true;
 
-        let error = run_in(
+        let (output, warnings) = run_in(
             scratch.path(),
             &args,
             Palette::OFF,
@@ -869,13 +910,50 @@ mod tests {
             &named,
             no_picker,
         )
-        .unwrap_err();
+        .unwrap();
 
+        assert_eq!(
+            output,
+            "# Report for 2026-10-01\n\n\n## 2026-10-01 (Thursday)\n(No work logged)\n"
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
-            error
-                .to_string()
-                .contains("the day 2026-10-01 is after today"),
-            "{error}"
+            warnings
+                .iter()
+                .any(|warning| warning.contains("the day 2026-10-01 is after today")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_future_from_alone_is_a_one_day_report_with_one_warning() {
+        let scratch = Scratch::new("report-future-from").unwrap();
+        let mut args = args();
+        args.from = Some("2026-10-01".to_owned());
+        args.to = None;
+        args.no_diff = true;
+
+        let (output, warnings) = run_in(
+            scratch.path(),
+            &args,
+            Palette::OFF,
+            date(2026, 9, 30),
+            true,
+            &named,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(
+            output,
+            "# Report for 2026-10-01\n\n\n## 2026-10-01 (Thursday)\n(No work logged)\n"
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("--from 2026-10-01 is after today")),
+            "{warnings:?}"
         );
     }
 
@@ -1014,20 +1092,14 @@ mod tests {
     }
 
     #[test]
-    fn filling_stops_at_today() {
-        let scratch = Scratch::new("report-fill-today").unwrap();
-        scratch
-            .write(
-                "dossiers/A.md",
-                "## Worklog\n### [2026-09-05](<../entries/2026-09-05.md>)\n- did A\n",
-            )
-            .unwrap();
+    fn a_future_to_is_filled_and_warns_once() {
+        let scratch = Scratch::new("report-future-to").unwrap();
         let mut args = args();
         args.from = Some("2026-09-01".to_owned());
-        args.to = Some("2026-09-30".to_owned());
+        args.to = Some("2026-09-12".to_owned());
         args.no_diff = true;
 
-        let (output, _) = run_in(
+        let (output, warnings) = run_in(
             scratch.path(),
             &args,
             Palette::OFF,
@@ -1040,13 +1112,18 @@ mod tests {
 
         assert!(
             output.contains(
-                "## 2026-09-06 (Sunday) to 2026-09-10 (Thursday)\n\
-                 (No work logged over 5 days)\n"
+                "## 2026-09-01 (Tuesday) to 2026-09-12 (Saturday)\n\
+                 (No work logged over 12 days)\n"
             ),
             "{output}"
         );
-        assert!(!output.contains("## 2026-09-11"), "{output}");
-        assert!(!output.contains("## 2026-09-30"), "{output}");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("--to 2026-09-12 is after today")),
+            "{warnings:?}"
+        );
     }
 
     #[test]
