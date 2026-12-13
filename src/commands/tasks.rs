@@ -582,7 +582,16 @@ impl Note {
         palette: Palette,
         today: NaiveDate,
     ) -> Vec<String> {
-        let stale = self.stale(today, scope == Scope::Stale);
+        let only = scope == Scope::Stale;
+        let stale = self.stale(today, only);
+
+        // A note with no usable history has no stale task. Without this, the
+        // stale view would fall back to its unfiltered sections and print the
+        // whole note.
+        if only && stale.is_none() {
+            return Vec::new();
+        }
+
         let lines = self
             .outline
             .render_with(self.kind, section, scope, palette, stale);
@@ -598,7 +607,13 @@ impl Note {
 
     /// The tasks this note prints in `section`, as quickfix locations.
     fn positions(&self, section: Section, scope: Scope, today: NaiveDate) -> Vec<Position> {
-        let stale = self.stale(today, scope == Scope::Stale);
+        let only = scope == Scope::Stale;
+        let stale = self.stale(today, only);
+
+        if only && stale.is_none() {
+            return Vec::new();
+        }
+
         self.outline
             .positions_with(self.kind, section, scope, stale)
     }
@@ -983,7 +998,7 @@ mod tests {
         let narrow = run_in(scratch.path(), &args(false), Palette::OFF, no_picker).unwrap();
         assert_eq!(
             section(&narrow, "BLOCKED"),
-            "=== BLOCKED ===\n# 7 - blocked\n- [?] Waiting on John",
+            "=== BLOCKED ===\n# 7 - blocked\n- [?] Waiting on John  [held up: 2]",
             "{narrow}"
         );
         // The work under the wait is not actionable either, so a plain run
@@ -1505,7 +1520,10 @@ dossiers/1234 - refactor auth.md:4:3: - [x] Data structures";
             no_picker,
         )
         .unwrap();
-        assert_eq!(narrow, "dossiers/1 - wait.md:1:1: - [?] Waiting on John");
+        assert_eq!(
+            narrow,
+            "dossiers/1 - wait.md:1:1: - [?] Waiting on John  [held up: 1]"
+        );
 
         let wide = run_in(
             scratch.path(),
@@ -1754,6 +1772,17 @@ dossiers/1 - wait.md:2:3: - [ ] Held up"
 
         assert!(out.contains("- [ ] old"), "{out}");
         assert!(!out.contains("[stale:"), "{out}");
+
+        let stale = super::run_in(
+            scratch.path(),
+            &stale_args(false),
+            Palette::OFF,
+            fixed_today(),
+            &blame,
+            no_picker,
+        )
+        .unwrap();
+        assert_eq!(stale, NOTHING_STALE);
     }
 
     #[test]
@@ -1879,5 +1908,35 @@ dossiers/1 - wait.md:2:3: - [ ] Held up"
         .unwrap();
 
         assert_eq!(out, NOTHING_STALE);
+    }
+
+    #[test]
+    fn the_default_tree_announces_the_work_a_wait_hides() {
+        let scratch = Scratch::new("tasks-held-up-tree").unwrap();
+        scratch
+            .write("dossiers/wait.md", "- [?] wait\n  - [ ] child\n")
+            .unwrap();
+
+        let out = run_in(scratch.path(), &args(false), Palette::OFF, no_picker).unwrap();
+
+        assert_eq!(out, "=== BLOCKED ===\n# wait\n- [?] wait  [held up: 1]");
+    }
+
+    #[test]
+    fn the_default_quickfix_announces_the_work_a_wait_hides() {
+        let scratch = Scratch::new("tasks-held-up-quickfix").unwrap();
+        scratch
+            .write("dossiers/wait.md", "- [?] wait\n  - [ ] child\n")
+            .unwrap();
+
+        let out = run_in(
+            scratch.path(),
+            &quickfix_args(false),
+            Palette::OFF,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(out, "dossiers/wait.md:1:1: - [?] wait  [held up: 1]");
     }
 }

@@ -593,6 +593,55 @@ impl Tree {
 
         stats
     }
+
+    /// The held-up count to print on a wait, when its work is hidden.
+    ///
+    /// Only the default `Actions` view hides a wait's subtree; `--all` prints
+    /// it, and `--stale` is about a different question. A wait with nothing
+    /// open below it has nothing to announce.
+    fn held_up_marker(
+        &self,
+        node: usize,
+        scope: Scope,
+        stale: Option<&StaleFilter<'_>>,
+    ) -> Option<usize> {
+        if self.marker(node) != Some(State::Waiting)
+            || scope != Scope::Actions
+            || stale.is_some_and(|filter| filter.only)
+        {
+            return None;
+        }
+
+        let count = self.open_descendants(node);
+        (count > 0).then_some(count)
+    }
+
+    /// How many unfinished tasks sit anywhere below `node`.
+    ///
+    /// This is what a wait is holding up when its subtree is hidden by the
+    /// default view: open tasks only, and the wait itself is not one of them.
+    fn open_descendants(&self, node: usize) -> usize {
+        let mut count = 0usize;
+        let mut stack: Vec<usize> = self
+            .nodes
+            .get(node)
+            .map(|node| node.children.clone())
+            .unwrap_or_default();
+
+        while let Some(index) = stack.pop() {
+            let Some(descendant) = self.nodes.get(index) else {
+                continue;
+            };
+
+            if descendant.marker.is_some_and(State::is_open) {
+                count = count.saturating_add(1);
+            }
+
+            stack.extend(descendant.children.iter().copied());
+        }
+
+        count
+    }
 }
 
 impl Tree {
@@ -716,7 +765,7 @@ impl Tree {
 
         if section.matches(self, node, scope, stale) {
             let age = stale.and_then(|filter| filter.marker_age(self, node));
-            let held_up = None;
+            let held_up = self.held_up_marker(node, scope, stale);
             positions.push(Position {
                 line: current.line,
                 column: current.column,
@@ -769,7 +818,7 @@ impl Tree {
             self.render_node(*child, depth.saturating_add(1), pass, lines);
         }
         let age = pass.stale.and_then(|filter| filter.marker_age(self, node));
-        let held_up = None;
+        let held_up = self.held_up_marker(node, pass.scope, pass.stale);
         lines.insert(
             first,
             indent(
@@ -1651,6 +1700,80 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_announces_the_work_it_hides() {
+        let content = "- [?] wait\n  - [ ] one\n  - [ ] two\n  - [x] done\n";
+
+        assert_eq!(
+            rendered(content, Section::Blocked),
+            lines(&["- [?] wait  [held up: 2]"])
+        );
+    }
+
+    #[test]
+    fn all_shows_the_held_up_work_without_a_count() {
+        let content = "- [?] wait\n  - [ ] one\n  - [ ] two\n";
+
+        assert_eq!(
+            rendered_with(content, Section::Blocked, Scope::All),
+            lines(&["- [?] wait", "  - [ ] one", "  - [ ] two"])
+        );
+    }
+
+    #[test]
+    fn a_nested_wait_counts_its_own_work_too() {
+        let content = "- [?] outer\n  - [?] inner\n    - [ ] child\n";
+
+        assert_eq!(
+            rendered(content, Section::Blocked),
+            lines(&["- [?] outer  [held up: 2]", "  - [?] inner  [held up: 1]",])
+        );
+    }
+
+    #[test]
+    fn a_stale_wait_gets_both_markers_in_order() {
+        let today = day(2026, 10, 1);
+        let content = "- [?] wait\n  - [ ] child\n";
+        let dates = [Some(days_ago(today, 70)), Some(days_ago(today, 70))];
+
+        assert_eq!(
+            rendered_stale(
+                content,
+                Section::Blocked,
+                Scope::Actions,
+                stale_lines(&dates, today, false),
+            ),
+            lines(&["- [?] wait  [stale: 70d]  [held up: 1]"])
+        );
+    }
+
+    #[test]
+    fn the_stale_view_does_not_announce_held_up_work() {
+        let today = day(2026, 10, 1);
+        let content = "- [?] wait\n  - [ ] child\n";
+        let dates = [Some(days_ago(today, 1)), Some(days_ago(today, 70))];
+
+        assert_eq!(
+            rendered_stale(
+                content,
+                Section::Blocked,
+                Scope::Stale,
+                stale_lines(&dates, today, true),
+            ),
+            lines(&["- [?] wait", "  - [ ] child  [stale: 70d]"])
+        );
+    }
+
+    #[test]
+    fn a_finished_child_is_not_held_up() {
+        let content = "- [?] wait\n  - [x] done\n  - [ ] open\n";
+
+        assert_eq!(
+            rendered(content, Section::Blocked),
+            lines(&["- [?] wait  [held up: 1]"])
+        );
+    }
+
+    #[test]
     fn reads_every_marker() {
         assert_eq!(State::from_symbol(' '), Some(State::Todo));
         assert_eq!(State::from_symbol('.'), Some(State::Doing));
@@ -2189,7 +2312,7 @@ just prose
                 Section::Blocked,
                 Scope::Actions
             ),
-            lines(&["- [?] waiting"])
+            lines(&["- [?] waiting  [held up: 1]"])
         );
     }
 
@@ -2330,7 +2453,7 @@ just prose
 
         assert_eq!(
             rendered(content, Section::Blocked),
-            lines(&["- [?] Waiting on John"])
+            lines(&["- [?] Waiting on John  [held up: 1]"])
         );
         // The child is blocked too, so it can be neither picked up nor listed
         // as a wait. `--all` is how it gets asked for.
@@ -2353,7 +2476,7 @@ just prose
         // actionable nor a wait, so a plain run has nothing to say about it.
         assert_eq!(
             rendered(content, Section::Blocked),
-            lines(&["- [?] Waiting on John"])
+            lines(&["- [?] Waiting on John  [held up: 2]"])
         );
     }
 
@@ -2371,7 +2494,11 @@ just prose
     #[test]
     fn a_wait_under_a_wait_prints_with_the_chain_to_it() {
         let content = "- [?] outer\n  - [ ] mid\n    - [?] inner\n";
-        let expected = lines(&["- [?] outer", "  - [ ] mid", "    - [?] inner"]);
+        let expected = lines(&[
+            "- [?] outer  [held up: 2]",
+            "  - [ ] mid",
+            "    - [?] inner",
+        ]);
 
         // `mid` is not a wait, but it is the link to one, so it prints. This
         // needs no `--all`, because the inner `[?]` is a match of its own.
