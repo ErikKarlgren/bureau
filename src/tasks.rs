@@ -12,6 +12,8 @@
 
 use std::fmt;
 
+use chrono::NaiveDate;
+
 use crate::fence::Fence;
 use crate::heading;
 use crate::style::Palette;
@@ -25,6 +27,9 @@ const LEVEL: usize = 2;
 
 /// How far a tab advances when indentation is being compared.
 const TAB: usize = 4;
+
+/// How many days a task must go untouched before it is stale.
+pub const STALE_DAYS: u32 = 30;
 
 /// The marker that turns a bullet into a task, and what it means.
 ///
@@ -135,11 +140,14 @@ pub enum Section {
 /// `Actions` is what a plain run asks for: only the work there is something to
 /// do about right now, which is the tasks to pick up and the waits to chase.
 /// `All`, which `--all` selects, also prints the work there is nothing to do
-/// about: finished tasks, and the tasks a wait is holding up.
+/// about: finished tasks, and the tasks a wait is holding up. `Stale`, which
+/// `--stale` selects, asks the same widened `BLOCKED` question but keeps only
+/// stale tasks and never prints `FINISHED`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Actions,
     All,
+    Stale,
 }
 
 /// The kind of note a task came from.
@@ -173,6 +181,72 @@ pub struct Position {
     pub column: usize,
     /// The task as the listing prints it, without indentation.
     pub text: String,
+    /// The task's stale age in days, when it is old enough to be stale.
+    pub age: Option<u32>,
+}
+
+/// Where the dates a note's lines were last touched come from.
+///
+/// A dossier's dates come from `git blame`; an entry's come from its date, so
+/// every line in the entry has the same one. Keeping the two in one enum lets
+/// the age and marker rules stay one pure pass over the tree.
+#[derive(Debug, Clone, Copy)]
+pub enum Ages<'a> {
+    /// One date per line, indexed by the line number minus one.
+    Lines(&'a [Option<NaiveDate>]),
+    /// The same date for every line.
+    Uniform(NaiveDate),
+}
+
+impl Ages<'_> {
+    /// The date a 1-based line was last touched, when it is known.
+    fn date_at(self, line: usize) -> Option<NaiveDate> {
+        match self {
+            Self::Lines(dates) => line
+                .checked_sub(1)
+                .and_then(|index| dates.get(index).copied().flatten()),
+            Self::Uniform(date) => Some(date),
+        }
+    }
+}
+
+/// How a run knows which tasks are stale.
+///
+/// `ages` says what touched each line, `today` supplies the calendar, and
+/// `threshold` is the number of days after which an open task is stale.
+/// `only` turns the markers on or off: the plain listing shows the markers but
+/// keeps every task, and the `--stale` view keeps only the stale matches.
+#[derive(Debug, Clone, Copy)]
+pub struct Stale<'a> {
+    /// Where each line's date comes from.
+    pub ages: Ages<'a>,
+    /// The day the run is about.
+    pub today: NaiveDate,
+    /// How many days a task must go untouched to be stale.
+    pub threshold: u32,
+    /// Whether only stale tasks are matches.
+    pub only: bool,
+}
+
+impl Stale<'_> {
+    /// The age in whole days of a 1-based line, when its date is known.
+    fn age_at(self, line: usize) -> Option<u32> {
+        let date = self.ages.date_at(line)?;
+        Some(days_between(self.today, date))
+    }
+}
+
+/// The age of every task in one note that is stale, and the oldest of them.
+///
+/// A dossier with no stale task has `count == 0` and `oldest == None`; the
+/// command uses this to sort dossiers in the stale view without rendering them
+/// twice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StaleStats {
+    /// The oldest stale task's age in days.
+    pub oldest: Option<u32>,
+    /// How many tasks in the note are stale.
+    pub count: usize,
 }
 
 impl Scope {
@@ -180,9 +254,54 @@ impl Scope {
     #[must_use]
     pub const fn sections(self) -> &'static [Section] {
         match self {
-            Self::Actions => &[Section::Actionable, Section::Blocked],
+            Self::Actions | Self::Stale => &[Section::Actionable, Section::Blocked],
             Self::All => &[Section::Actionable, Section::Blocked, Section::Finished],
         }
+    }
+}
+
+/// The section-level settings one render walk carries down the tree.
+struct RenderPass<'a> {
+    section: Section,
+    scope: Scope,
+    palette: Palette,
+    stale: Option<&'a StaleFilter<'a>>,
+}
+
+/// The per-node ages one render pass works from.
+///
+/// `Stale` says where the dates come from; this is what that becomes once the
+/// tree has folded each subtree's newest bullet into a per-node age. `only` is
+/// the difference between showing the markers on every task and keeping only
+/// the stale matches.
+struct StaleFilter<'a> {
+    ages: &'a [Option<u32>],
+    threshold: u32,
+    only: bool,
+}
+
+impl StaleFilter<'_> {
+    /// The tree age of `node`, when every path to it had a date.
+    fn age(&self, node: usize) -> Option<u32> {
+        self.ages.get(node).copied().flatten()
+    }
+
+    /// The age to print on `node`, when the task is stale and open.
+    ///
+    /// A finished task is never stale: the marker is about work that is still
+    /// outstanding, and `--all` prints closed work without one.
+    fn marker_age(&self, tree: &Tree, node: usize) -> Option<u32> {
+        if !tree.is_open(node) {
+            return None;
+        }
+
+        let age = self.age(node)?;
+        (age >= self.threshold).then_some(age)
+    }
+
+    /// Whether `node` itself is the subject of a stale run.
+    fn is_stale(&self, tree: &Tree, node: usize) -> bool {
+        self.marker_age(tree, node).is_some()
     }
 }
 
@@ -208,8 +327,19 @@ impl Section {
     ///
     /// `BLOCKED` is the one section whose width depends on the scope: a plain
     /// run is about the waits themselves, and `--all` is about everything they
-    /// hold up as well.
-    fn matches(self, tree: &Tree, node: usize, scope: Scope) -> bool {
+    /// hold up as well. `--stale` asks the same widened question, so a stale
+    /// task under a wait is a match too.
+    fn matches(
+        self,
+        tree: &Tree,
+        node: usize,
+        scope: Scope,
+        stale: Option<&StaleFilter<'_>>,
+    ) -> bool {
+        if stale.is_some_and(|filter| filter.only && !filter.is_stale(tree, node)) {
+            return false;
+        }
+
         if !tree.is_task(node) || (self != Self::Finished && tree.is_finished(node)) {
             return false;
         }
@@ -219,11 +349,11 @@ impl Section {
             // anything above it. A `[?]` task is open but is exactly what its
             // own section is for, so it is not also a pending one.
             Self::Actionable => tree.is_open(node) && !tree.is_blocked(node),
-            // The waits themselves, or -- once `--all` asks for it -- the
-            // whole branch each one is holding up.
+            // The waits themselves, or -- once `--all` or `--stale` asks for
+            // it -- the whole branch each one is holding up.
             Self::Blocked => match scope {
                 Scope::Actions => tree.is_waiting(node),
-                Scope::All => tree.is_blocked(node),
+                Scope::All | Scope::Stale => tree.is_blocked(node),
             },
             // `is_finished` alone would print a `[x]` that still has work
             // below it. The section claims the work is over, so a node with
@@ -395,6 +525,123 @@ impl Tree {
 
         false
     }
+
+    /// Whether anything in the tree is still open.
+    ///
+    /// A dossier with nothing open has no stale work to mark, so the command
+    /// does not have to ask git about it at all.
+    #[must_use]
+    pub fn has_open(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| node.marker.is_some_and(State::is_open))
+    }
+
+    /// The age of every node, folding each subtree's newest bullet into it.
+    ///
+    /// Nodes are visited in reverse document order so every child is answered
+    /// before its parent; a parent is as new as the newest bullet anywhere
+    /// below it, which is what makes work on a child count as work on the task
+    /// that holds it. Bullets with no marker participate too: an annotation
+    /// added under a task is work on that task.
+    fn node_ages(&self, stale: Stale<'_>) -> Vec<Option<u32>> {
+        let mut ages: Vec<Option<u32>> = vec![None; self.nodes.len()];
+
+        for (index, node) in self.nodes.iter().enumerate().rev() {
+            let newest_child = node
+                .children
+                .iter()
+                .filter_map(|child| ages.get(*child).copied().flatten())
+                .min();
+            let age = match (stale.age_at(node.line), newest_child) {
+                (Some(own), Some(child)) => Some(own.min(child)),
+                (own, child) => own.or(child),
+            };
+
+            if let Some(slot) = ages.get_mut(index) {
+                *slot = age;
+            }
+        }
+
+        ages
+    }
+
+    /// The stale tasks in this tree, and the oldest of them.
+    ///
+    /// Finished tasks are not stale: the marker is about outstanding work, so
+    /// only open tasks count, whatever their age.
+    #[must_use]
+    pub fn stale_stats(&self, stale: Stale<'_>) -> StaleStats {
+        let ages = self.node_ages(stale);
+        let mut stats = StaleStats::default();
+
+        for (index, node) in self.nodes.iter().enumerate() {
+            if !node.marker.is_some_and(State::is_open) {
+                continue;
+            }
+
+            let Some(age) = ages.get(index).copied().flatten() else {
+                continue;
+            };
+            if age < stale.threshold {
+                continue;
+            }
+
+            stats.count = stats.count.saturating_add(1);
+            stats.oldest = Some(stats.oldest.map_or(age, |oldest| oldest.max(age)));
+        }
+
+        stats
+    }
+
+    /// The held-up count to print on a wait, when its work is hidden.
+    ///
+    /// Only the default `Actions` view hides a wait's subtree; `--all` prints
+    /// it, and `--stale` is about a different question. A wait with nothing
+    /// open below it has nothing to announce.
+    fn held_up_marker(
+        &self,
+        node: usize,
+        scope: Scope,
+        stale: Option<&StaleFilter<'_>>,
+    ) -> Option<usize> {
+        if self.marker(node) != Some(State::Waiting)
+            || scope != Scope::Actions
+            || stale.is_some_and(|filter| filter.only)
+        {
+            return None;
+        }
+
+        let count = self.open_descendants(node);
+        (count > 0).then_some(count)
+    }
+
+    /// How many unfinished tasks sit anywhere below `node`.
+    ///
+    /// This is what a wait is holding up when its subtree is hidden by the
+    /// default view: open tasks only, and the wait itself is not one of them.
+    fn open_descendants(&self, node: usize) -> usize {
+        let mut count = 0usize;
+        let mut stack: Vec<usize> = self
+            .nodes
+            .get(node)
+            .map(|node| node.children.clone())
+            .unwrap_or_default();
+
+        while let Some(index) = stack.pop() {
+            let Some(descendant) = self.nodes.get(index) else {
+                continue;
+            };
+
+            if descendant.marker.is_some_and(State::is_open) {
+                count = count.saturating_add(1);
+            }
+
+            stack.extend(descendant.children.iter().copied());
+        }
+
+        count
+    }
 }
 
 impl Tree {
@@ -406,11 +653,44 @@ impl Tree {
     /// scope is what decides how wide `BLOCKED` reaches, and the palette what
     /// each line is drawn in.
     #[must_use]
+    #[cfg(test)]
     pub fn render(&self, section: Section, scope: Scope, palette: Palette) -> Vec<String> {
+        self.render_with(section, scope, palette, None)
+    }
+
+    /// [`Self::render`] with line ages, so stale tasks can carry their marker.
+    ///
+    /// `stale` is `Some` for every run that knows a note's line dates, whether
+    /// or not it is a `--stale` run: the marker is part of the normal listing
+    /// too. When `stale.only` is set, only stale tasks match; otherwise the
+    /// ages only annotate.
+    #[must_use]
+    pub fn render_with(
+        &self,
+        section: Section,
+        scope: Scope,
+        palette: Palette,
+        stale: Option<Stale<'_>>,
+    ) -> Vec<String> {
+        let ages = stale.map(|stale| self.node_ages(stale));
+        let filter = stale.and_then(|stale| {
+            ages.as_deref().map(|ages| StaleFilter {
+                ages,
+                threshold: stale.threshold,
+                only: stale.only,
+            })
+        });
+
+        let pass = RenderPass {
+            section,
+            scope,
+            palette,
+            stale: filter.as_ref(),
+        };
         let mut lines = Vec::new();
 
         for root in &self.roots {
-            self.render_node(*root, section, scope, palette, 0, &mut lines);
+            self.render_node(*root, 0, &pass, &mut lines);
         }
 
         lines
@@ -432,15 +712,29 @@ impl Tree {
         lines
     }
 
-    /// Every node that belongs to `section`, in document order.
+    /// Every node that belongs to `section`, in document order, with its ages.
     ///
     /// Unlike [`Self::render`], this keeps no ancestors: a line is a location
     /// only when the section is about that task itself.
-    fn positions(&self, section: Section, scope: Scope) -> Vec<Position> {
+    fn positions_with(
+        &self,
+        section: Section,
+        scope: Scope,
+        stale: Option<Stale<'_>>,
+    ) -> Vec<Position> {
+        let ages = stale.map(|stale| self.node_ages(stale));
+        let filter = stale.and_then(|stale| {
+            ages.as_deref().map(|ages| StaleFilter {
+                ages,
+                threshold: stale.threshold,
+                only: stale.only,
+            })
+        });
+
         let mut positions = Vec::new();
 
         for root in &self.roots {
-            self.collect_positions(*root, section, scope, &mut positions);
+            self.collect_positions(*root, section, scope, filter.as_ref(), &mut positions);
         }
 
         positions
@@ -458,9 +752,10 @@ impl Tree {
         node: usize,
         section: Section,
         scope: Scope,
+        stale: Option<&StaleFilter<'_>>,
         positions: &mut Vec<Position>,
     ) {
-        if !self.leads_to_a_match(node, section, scope) {
+        if !self.leads_to_a_match(node, section, scope, stale) {
             return;
         }
 
@@ -468,16 +763,19 @@ impl Tree {
             return;
         };
 
-        if section.matches(self, node, scope) {
+        if section.matches(self, node, scope, stale) {
+            let age = stale.and_then(|filter| filter.marker_age(self, node));
+            let held_up = self.held_up_marker(node, scope, stale);
             positions.push(Position {
                 line: current.line,
                 column: current.column,
-                text: plain_bullet(current),
+                text: annotated_plain_bullet(current, age, held_up),
+                age,
             });
         }
 
         for child in &current.children {
-            self.collect_positions(*child, section, scope, positions);
+            self.collect_positions(*child, section, scope, stale, positions);
         }
     }
 
@@ -501,17 +799,15 @@ impl Tree {
     fn render_node(
         &self,
         node: usize,
-        section: Section,
-        scope: Scope,
-        palette: Palette,
         depth: usize,
+        pass: &RenderPass<'_>,
         lines: &mut Vec<String>,
     ) {
         let Some(current) = self.nodes.get(node) else {
             return;
         };
 
-        if !self.leads_to_a_match(node, section, scope) {
+        if !self.leads_to_a_match(node, pass.section, pass.scope, pass.stale) {
             return;
         }
 
@@ -519,18 +815,16 @@ impl Tree {
         // they start and put this line in front of them once they are done.
         let first = lines.len();
         for child in &current.children {
-            self.render_node(
-                *child,
-                section,
-                scope,
-                palette,
-                depth.saturating_add(1),
-                lines,
-            );
+            self.render_node(*child, depth.saturating_add(1), pass, lines);
         }
+        let age = pass.stale.and_then(|filter| filter.marker_age(self, node));
+        let held_up = self.held_up_marker(node, pass.scope, pass.stale);
         lines.insert(
             first,
-            indent(&render_bullet(current, section, palette), depth),
+            indent(
+                &render_bullet(current, pass.section, pass.palette, age, held_up),
+                depth,
+            ),
         );
     }
 
@@ -548,8 +842,14 @@ impl Tree {
     /// and not merely an open marker: a wait under a closed task belongs in
     /// `BLOCKED`, not in `ACTIONABLE`, and open work under one belongs in
     /// `ACTIONABLE`, not in `BLOCKED`.
-    fn leads_to_a_match(&self, node: usize, section: Section, scope: Scope) -> bool {
-        if section.matches(self, node, scope) {
+    fn leads_to_a_match(
+        &self,
+        node: usize,
+        section: Section,
+        scope: Scope,
+        stale: Option<&StaleFilter<'_>>,
+    ) -> bool {
+        if section.matches(self, node, scope, stale) {
             return true;
         }
 
@@ -570,7 +870,7 @@ impl Tree {
         current
             .children
             .iter()
-            .any(|child| self.leads_to_a_match(*child, section, scope))
+            .any(|child| self.leads_to_a_match(*child, section, scope, stale))
     }
 }
 
@@ -698,20 +998,59 @@ impl Outline {
         });
     }
 
+    /// Whether any block in the note has an open task.
+    ///
+    /// A note whose work is all finished has no stale task and no marker to
+    /// draw, so the command can leave git alone for it.
+    #[must_use]
+    pub fn has_open(&self) -> bool {
+        self.blocks.iter().any(|block| block.tree.has_open())
+    }
+
+    /// The stale tasks in the note, and the oldest of them.
+    #[must_use]
+    pub fn stale_stats(&self, stale: Stale<'_>) -> StaleStats {
+        let mut stats = StaleStats::default();
+
+        for block in &self.blocks {
+            let block = block.tree.stale_stats(stale);
+            stats.count = stats.count.saturating_add(block.count);
+            stats.oldest = match (stats.oldest, block.oldest) {
+                (Some(left), Some(right)) => Some(left.max(right)),
+                (left, right) => left.or(right),
+            };
+        }
+
+        stats
+    }
+
     /// Every task in `section`, in document order, as a quickfix location.
     ///
     /// Only the tasks that belong to the section are returned: the ancestors
     /// that give the listing its shape are context, not jump targets. Entries
     /// have no `FINISHED` tasks; see [`SourceKind::shows`].
     #[must_use]
+    #[cfg(test)]
     pub fn positions(&self, kind: SourceKind, section: Section, scope: Scope) -> Vec<Position> {
+        self.positions_with(kind, section, scope, None)
+    }
+
+    /// [`Self::positions`] with line ages, so locations can carry a marker.
+    #[must_use]
+    pub fn positions_with(
+        &self,
+        kind: SourceKind,
+        section: Section,
+        scope: Scope,
+        stale: Option<Stale<'_>>,
+    ) -> Vec<Position> {
         if !kind.shows(section) {
             return Vec::new();
         }
 
         let mut positions = Vec::new();
         for block in &self.blocks {
-            positions.extend(block.tree.positions(section, scope));
+            positions.extend(block.tree.positions_with(section, scope, stale));
         }
         positions
     }
@@ -723,6 +1062,7 @@ impl Outline {
     /// `foo`. A heading that only repeats the section's own name is left out
     /// when it is the sole outermost group; see [`HIDDEN_WHEN_ALONE`].
     #[must_use]
+    #[cfg(test)]
     pub fn render(
         &self,
         kind: SourceKind,
@@ -730,10 +1070,23 @@ impl Outline {
         scope: Scope,
         palette: Palette,
     ) -> Vec<String> {
+        self.render_with(kind, section, scope, palette, None)
+    }
+
+    /// [`Self::render`] with line ages, so stale tasks can carry their marker.
+    #[must_use]
+    pub fn render_with(
+        &self,
+        kind: SourceKind,
+        section: Section,
+        scope: Scope,
+        palette: Palette,
+        stale: Option<Stale<'_>>,
+    ) -> Vec<String> {
         let mut rendered: Vec<(&[usize], Vec<String>)> = Vec::new();
 
         for block in &self.blocks {
-            let lines = block.tree.render(section, scope, palette);
+            let lines = block.tree.render_with(section, scope, palette, stale);
             if !lines.is_empty() {
                 rendered.push((block.path.as_slice(), lines));
             }
@@ -971,25 +1324,41 @@ fn bullet_text(text: &str) -> String {
 /// A marker the section is about carries the colour, and the text after it is
 /// left alone, so a line reads as a coloured marker rather than a coloured
 /// sentence. Everything else -- a marker that belongs to another section, and a
-/// bullet with no marker at all -- is context, and recedes whole.
-fn render_bullet(node: &Node, section: Section, palette: Palette) -> String {
+/// bullet with no marker at all -- is context, and recedes whole. The stale
+/// and held-up annotations are appended after the text, so the task itself
+/// still reads as written.
+fn render_bullet(
+    node: &Node,
+    section: Section,
+    palette: Palette,
+    stale_age: Option<u32>,
+    held_up: Option<usize>,
+) -> String {
     let hued = node
         .marker
         .and_then(|state| palette.marker(section, state).map(|style| (state, style)));
 
-    let Some((state, style)) = hued else {
-        return palette.context().paint(&plain_bullet(node));
+    let base = if let Some((state, style)) = hued {
+        // Rebuilt around the marker rather than cut out of the plain line: the
+        // marker is three characters wide by construction, and slicing text by
+        // offset is exactly what this module does not do.
+        let marker = style.paint(&format!("[{}]", state.symbol()));
+        if node.text.is_empty() {
+            format!("{} {marker}", node.prefix)
+        } else {
+            format!("{} {marker} {}", node.prefix, node.text)
+        }
+    } else {
+        palette.context().paint(&plain_bullet(node))
     };
 
-    // Rebuilt around the marker rather than cut out of the plain line: the
-    // marker is three characters wide by construction, and slicing text by
-    // offset is exactly what this module does not do.
-    let marker = style.paint(&format!("[{}]", state.symbol()));
-    if node.text.is_empty() {
-        format!("{} {marker}", node.prefix)
-    } else {
-        format!("{} {marker} {}", node.prefix, node.text)
-    }
+    annotate(
+        base,
+        stale_age,
+        held_up,
+        |age| palette.warning().paint(&stale_label(age)),
+        |count| palette.warning().paint(&held_up_label(count)),
+    )
 }
 
 /// One node's bullet as plain text, which is what the context style paints.
@@ -999,6 +1368,60 @@ fn plain_bullet(node: &Node) -> String {
         Some(state) => format!("{} [{}] {}", node.prefix, state.symbol(), node.text),
         None => format!("{} {}", node.prefix, node.text),
     }
+}
+
+/// One node's bullet with any stale or held-up annotation, still plain.
+fn annotated_plain_bullet(node: &Node, stale_age: Option<u32>, held_up: Option<usize>) -> String {
+    annotate(
+        plain_bullet(node),
+        stale_age,
+        held_up,
+        stale_label,
+        held_up_label,
+    )
+}
+
+/// Append the annotations to `base`, each drawn by its own style.
+///
+/// The two leading spaces are the separator: one space is how the task's own
+/// text separates its words, so two is what says this is an annotation.
+fn annotate(
+    mut base: String,
+    stale_age: Option<u32>,
+    held_up: Option<usize>,
+    stale_style: impl FnOnce(u32) -> String,
+    held_up_style: impl FnOnce(usize) -> String,
+) -> String {
+    if let Some(age) = stale_age {
+        base.push_str("  ");
+        base.push_str(&stale_style(age));
+    }
+
+    if let Some(count) = held_up {
+        base.push_str("  ");
+        base.push_str(&held_up_style(count));
+    }
+
+    base
+}
+
+/// The plain text of a stale marker.
+fn stale_label(age: u32) -> String {
+    format!("[stale: {age}d]")
+}
+
+/// The plain text of a held-up count.
+fn held_up_label(count: usize) -> String {
+    format!("[held up: {count}]")
+}
+
+/// Whole days between `today` and `date`, never negative.
+///
+/// A date after today can only come from a clock that disagrees with the
+/// history; it is shown as today rather than as a negative age.
+fn days_between(today: NaiveDate, date: NaiveDate) -> u32 {
+    let days = today.signed_duration_since(date).num_days();
+    u32::try_from(days.max(0)).unwrap_or(u32::MAX)
 }
 
 /// A line at `depth`, two spaces per level.
@@ -1014,7 +1437,51 @@ fn indent(line: &str, depth: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use chrono::Days;
+
     use super::*;
+
+    /// A calendar day, spelled out so a test reads as the day it means.
+    fn day(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    /// `today` minus `days`.
+    fn days_ago(today: NaiveDate, days: u64) -> NaiveDate {
+        today
+            .checked_sub_days(Days::new(days))
+            .unwrap_or_else(|| panic!("{days} days before {today} is not a date"))
+    }
+
+    /// A stale setup from one date per line.
+    fn stale_lines(dates: &[Option<NaiveDate>], today: NaiveDate, only: bool) -> Stale<'_> {
+        Stale {
+            ages: Ages::Lines(dates),
+            today,
+            threshold: STALE_DAYS,
+            only,
+        }
+    }
+
+    /// A stale setup where every line has the same date.
+    fn stale_uniform(date: NaiveDate, today: NaiveDate, only: bool) -> Stale<'static> {
+        Stale {
+            ages: Ages::Uniform(date),
+            today,
+            threshold: STALE_DAYS,
+            only,
+        }
+    }
+
+    /// The lines one section prints with ages.
+    fn rendered_stale(
+        content: &str,
+        section: Section,
+        scope: Scope,
+        stale: Stale<'_>,
+    ) -> Vec<String> {
+        Tree::parse(content).render_with(section, scope, Palette::OFF, Some(stale))
+    }
 
     /// The dossier the spec works through, task for task.
     const DOSSIER: &str = "\
@@ -1071,6 +1538,266 @@ mod tests {
     /// The lines `section` prints, as owned strings.
     fn lines(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_stale_task_prints_its_age_after_two_spaces() {
+        let today = day(2026, 10, 1);
+        let content = "- [ ] old task\n- [ ] new task\n";
+        let dates = [Some(days_ago(today, 70)), Some(days_ago(today, 1))];
+
+        assert_eq!(
+            rendered_stale(
+                content,
+                Section::Actionable,
+                Scope::Actions,
+                stale_lines(&dates, today, false),
+            ),
+            lines(&["- [ ] old task  [stale: 70d]", "- [ ] new task"])
+        );
+    }
+
+    #[test]
+    fn the_newest_bullet_in_a_subtree_keeps_its_task_fresh() {
+        let today = day(2026, 10, 1);
+        let content = "- [ ] parent\n  - [ ] child\n  - a note\n";
+        let dates = [
+            Some(days_ago(today, 100)),
+            Some(days_ago(today, 5)),
+            Some(days_ago(today, 2)),
+        ];
+
+        assert_eq!(
+            rendered_stale(
+                content,
+                Section::Actionable,
+                Scope::Actions,
+                stale_lines(&dates, today, false),
+            ),
+            lines(&["- [ ] parent", "  - [ ] child"])
+        );
+    }
+
+    #[test]
+    fn a_stale_child_under_a_fresh_parent_is_marked_on_its_own_line() {
+        let today = day(2026, 10, 1);
+        let content = "- [ ] parent\n  - [ ] child\n";
+        let dates = [Some(days_ago(today, 1)), Some(days_ago(today, 70))];
+
+        assert_eq!(
+            rendered_stale(
+                content,
+                Section::Actionable,
+                Scope::Actions,
+                stale_lines(&dates, today, false),
+            ),
+            lines(&["- [ ] parent", "  - [ ] child  [stale: 70d]"])
+        );
+    }
+
+    #[test]
+    fn thirty_days_is_stale_and_twenty_nine_is_not() {
+        let today = day(2026, 10, 1);
+        let content = "- [ ] thirty\n- [ ] twenty-nine\n";
+        let dates = [Some(days_ago(today, 30)), Some(days_ago(today, 29))];
+
+        assert_eq!(
+            rendered_stale(
+                content,
+                Section::Actionable,
+                Scope::Actions,
+                stale_lines(&dates, today, false),
+            ),
+            lines(&["- [ ] thirty  [stale: 30d]", "- [ ] twenty-nine"])
+        );
+    }
+
+    #[test]
+    fn a_finished_task_is_never_stale() {
+        let today = day(2026, 10, 1);
+        let dates = [Some(days_ago(today, 100))];
+
+        assert_eq!(
+            rendered_stale(
+                "- [x] done\n",
+                Section::Finished,
+                Scope::All,
+                stale_lines(&dates, today, false),
+            ),
+            lines(&["- [x] done"])
+        );
+    }
+
+    #[test]
+    fn the_stale_scope_widens_blocked_and_keeps_fresh_ancestors_as_context() {
+        let today = day(2026, 10, 1);
+        let content = "- [?] wait\n  - [ ] child\n";
+        let dates = [Some(days_ago(today, 1)), Some(days_ago(today, 70))];
+
+        assert_eq!(
+            rendered_stale(
+                content,
+                Section::Blocked,
+                Scope::Stale,
+                stale_lines(&dates, today, true),
+            ),
+            lines(&["- [?] wait", "  - [ ] child  [stale: 70d]"])
+        );
+    }
+
+    #[test]
+    fn a_uniform_date_marks_every_old_task_in_an_entry() {
+        let today = day(2026, 10, 1);
+        let old = days_ago(today, 70);
+
+        assert_eq!(
+            rendered_stale(
+                "- [ ] old\n- [ ] child\n",
+                Section::Actionable,
+                Scope::Actions,
+                stale_uniform(old, today, false),
+            ),
+            lines(&["- [ ] old  [stale: 70d]", "- [ ] child  [stale: 70d]"])
+        );
+    }
+
+    #[test]
+    fn stale_stats_report_the_oldest_and_the_count() {
+        let today = day(2026, 10, 1);
+        let content = "- [ ] old\n- [ ] newer\n- [ ] fresh\n";
+        let dates = [
+            Some(days_ago(today, 70)),
+            Some(days_ago(today, 40)),
+            Some(days_ago(today, 2)),
+        ];
+
+        assert_eq!(
+            Tree::parse(content).stale_stats(stale_lines(&dates, today, false)),
+            StaleStats {
+                oldest: Some(70),
+                count: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn a_stale_marker_is_bold_yellow_and_its_text_is_plain() {
+        let today = day(2026, 10, 1);
+        let dates = [Some(days_ago(today, 70))];
+
+        let out = Tree::parse("- [ ] old\n").render_with(
+            Section::Actionable,
+            Scope::Actions,
+            Palette::ON,
+            Some(stale_lines(&dates, today, false)),
+        );
+
+        let line = out.first().unwrap_or_else(|| panic!("no line in {out:?}"));
+        assert!(line.contains("\x1b[1;33m[stale: 70d]\x1b[0m"), "{line:?}");
+        assert!(
+            line.contains(" old  \x1b[1;33m"),
+            "the text stays plain: {line:?}"
+        );
+    }
+
+    #[test]
+    fn a_held_up_count_is_bold_yellow_and_the_text_is_plain() {
+        let out = Tree::parse("- [?] wait\n  - [ ] child\n").render(
+            Section::Blocked,
+            Scope::Actions,
+            Palette::ON,
+        );
+
+        let line = out.first().unwrap_or_else(|| panic!("no line in {out:?}"));
+        assert!(line.contains("\x1b[1;33m[held up: 1]\x1b[0m"), "{line:?}");
+        assert!(
+            line.contains(" wait  \x1b[1;33m"),
+            "the text stays plain: {line:?}"
+        );
+    }
+
+    #[test]
+    fn a_future_date_is_zero_days_old() {
+        let today = day(2026, 10, 1);
+        let future = today.checked_add_days(Days::new(2)).unwrap_or(today);
+
+        assert_eq!(days_between(today, future), 0);
+        assert_eq!(days_between(today, today), 0);
+        assert_eq!(days_between(today, days_ago(today, 7)), 7);
+    }
+
+    #[test]
+    fn a_wait_announces_the_work_it_hides() {
+        let content = "- [?] wait\n  - [ ] one\n  - [ ] two\n  - [x] done\n";
+
+        assert_eq!(
+            rendered(content, Section::Blocked),
+            lines(&["- [?] wait  [held up: 2]"])
+        );
+    }
+
+    #[test]
+    fn all_shows_the_held_up_work_without_a_count() {
+        let content = "- [?] wait\n  - [ ] one\n  - [ ] two\n";
+
+        assert_eq!(
+            rendered_with(content, Section::Blocked, Scope::All),
+            lines(&["- [?] wait", "  - [ ] one", "  - [ ] two"])
+        );
+    }
+
+    #[test]
+    fn a_nested_wait_counts_its_own_work_too() {
+        let content = "- [?] outer\n  - [?] inner\n    - [ ] child\n";
+
+        assert_eq!(
+            rendered(content, Section::Blocked),
+            lines(&["- [?] outer  [held up: 2]", "  - [?] inner  [held up: 1]",])
+        );
+    }
+
+    #[test]
+    fn a_stale_wait_gets_both_markers_in_order() {
+        let today = day(2026, 10, 1);
+        let content = "- [?] wait\n  - [ ] child\n";
+        let dates = [Some(days_ago(today, 70)), Some(days_ago(today, 70))];
+
+        assert_eq!(
+            rendered_stale(
+                content,
+                Section::Blocked,
+                Scope::Actions,
+                stale_lines(&dates, today, false),
+            ),
+            lines(&["- [?] wait  [stale: 70d]  [held up: 1]"])
+        );
+    }
+
+    #[test]
+    fn the_stale_view_does_not_announce_held_up_work() {
+        let today = day(2026, 10, 1);
+        let content = "- [?] wait\n  - [ ] child\n";
+        let dates = [Some(days_ago(today, 1)), Some(days_ago(today, 70))];
+
+        assert_eq!(
+            rendered_stale(
+                content,
+                Section::Blocked,
+                Scope::Stale,
+                stale_lines(&dates, today, true),
+            ),
+            lines(&["- [?] wait", "  - [ ] child  [stale: 70d]"])
+        );
+    }
+
+    #[test]
+    fn a_finished_child_is_not_held_up() {
+        let content = "- [?] wait\n  - [x] done\n  - [ ] open\n";
+
+        assert_eq!(
+            rendered(content, Section::Blocked),
+            lines(&["- [?] wait  [held up: 1]"])
+        );
     }
 
     #[test]
@@ -1612,7 +2339,7 @@ just prose
                 Section::Blocked,
                 Scope::Actions
             ),
-            lines(&["- [?] waiting"])
+            lines(&["- [?] waiting  [held up: 1]"])
         );
     }
 
@@ -1753,7 +2480,7 @@ just prose
 
         assert_eq!(
             rendered(content, Section::Blocked),
-            lines(&["- [?] Waiting on John"])
+            lines(&["- [?] Waiting on John  [held up: 1]"])
         );
         // The child is blocked too, so it can be neither picked up nor listed
         // as a wait. `--all` is how it gets asked for.
@@ -1776,7 +2503,7 @@ just prose
         // actionable nor a wait, so a plain run has nothing to say about it.
         assert_eq!(
             rendered(content, Section::Blocked),
-            lines(&["- [?] Waiting on John"])
+            lines(&["- [?] Waiting on John  [held up: 2]"])
         );
     }
 
@@ -1794,7 +2521,11 @@ just prose
     #[test]
     fn a_wait_under_a_wait_prints_with_the_chain_to_it() {
         let content = "- [?] outer\n  - [ ] mid\n    - [?] inner\n";
-        let expected = lines(&["- [?] outer", "  - [ ] mid", "    - [?] inner"]);
+        let expected = lines(&[
+            "- [?] outer  [held up: 2]",
+            "  - [ ] mid",
+            "    - [?] inner",
+        ]);
 
         // `mid` is not a wait, but it is the link to one, so it prints. This
         // needs no `--all`, because the inner `[?]` is a match of its own.
@@ -2091,11 +2822,13 @@ just prose
                     line: 3,
                     column: 1,
                     text: "- [ ] before".to_owned(),
+                    age: None,
                 },
                 Position {
                     line: 6,
                     column: 3,
                     text: "- [ ] after".to_owned(),
+                    age: None,
                 },
             ]
         );
@@ -2130,11 +2863,13 @@ just prose
                     line: 1,
                     column: 1,
                     text: "- [ ] task".to_owned(),
+                    age: None,
                 },
                 Position {
                     line: 2,
                     column: 3,
                     text: "1. [ ] task1".to_owned(),
+                    age: None,
                 },
             ]
         );
@@ -2155,7 +2890,8 @@ just prose
                 line: 2,
                 column: 3,
                 text: "- [ ] Evil path".to_owned(),
-            }]
+                age: None,
+            },]
         );
     }
 

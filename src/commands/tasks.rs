@@ -1,24 +1,54 @@
 //! `bureau tasks`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use chrono::{Local, NaiveDate};
 
 use crate::cli::{Filter, TasksArgs};
 use crate::commands::files::Files;
-use crate::commands::paths::ENTRIES_DIR;
+use crate::commands::paths::{DOSSIERS_DIR, ENTRIES_DIR};
 use crate::commands::selection::{self, Request};
 use crate::commands::sources;
 use crate::git;
 use crate::output;
 use crate::style::{self, Palette};
-use crate::tasks::{Outline, Position, Scope, Section, SourceKind};
+use crate::tasks::{
+    Ages, Outline, Position, STALE_DAYS, Scope, Section, SourceKind, Stale, StaleStats,
+};
 
 /// How a section announces itself.
 const SECTION_RULE: &str = "===";
 
 /// What a run prints when no section has anything in it.
 const NOTHING_ACTIONABLE: &str = "No actionable tasks";
+
+/// What a stale run prints when no section has anything in it.
+const NOTHING_STALE: &str = "No stale tasks";
+
+/// The blame function a run uses, handed in so a test can decide the ages.
+///
+/// The real one is [`git::blame_dates`]. A dossier that cannot be blamed is
+/// left without ages and therefore without markers; one bad note never fails
+/// the run.
+type Blame<'a> = dyn Fn(&Path) -> Result<Vec<Option<NaiveDate>>> + 'a;
+
+/// Everything one run needs besides the notes themselves.
+///
+/// The arguments would otherwise thread seven values through every rendering
+/// function; grouping them keeps the call sites readable and makes the two
+/// entry points into the renderer (`render_all`, `render_one`) small.
+#[derive(Clone, Copy)]
+struct RenderContext<'a> {
+    root: &'a Path,
+    scope: Scope,
+    quickfix: bool,
+    palette: Palette,
+    today: NaiveDate,
+    dirty: Option<&'a HashSet<String>>,
+    blame: &'a Blame<'a>,
+}
 
 /// List the tasks in every open dossier and entry, as a tree.
 ///
@@ -30,7 +60,16 @@ const NOTHING_ACTIONABLE: &str = "No actionable tasks";
 /// either way: this command only reports.
 pub fn run(args: &TasksArgs) -> Result<()> {
     let root = git::toplevel()?;
-    let listing = run_in(&root, args, style::for_stdout(), selection::pick)?;
+    let today = Local::now().date_naive();
+    let blame = |path: &Path| git::blame_dates(&root, path);
+    let listing = run_in(
+        &root,
+        args,
+        style::for_stdout(),
+        today,
+        &blame,
+        selection::pick,
+    )?;
 
     // The quickfix view prints nothing when there is nothing to list, so a pipe
     // never carries a line that is not a location. The tree view's empty state
@@ -44,9 +83,9 @@ pub fn run(args: &TasksArgs) -> Result<()> {
     output::stdout(&format!("{listing}\n"))
 }
 
-/// The rest of `run`, with the repository root, the colours and the picker
-/// handed in, so a test can drive it without a git checkout, a terminal or an
-/// environment.
+/// The rest of `run`, with the repository root, the colours, the day, the
+/// blame function and the picker handed in, so a test can drive it without a
+/// git checkout, a terminal or an environment.
 ///
 /// The picker is only consulted for `--filter` and `--menu`, which are also
 /// the only ways to leave the entries out of a run.
@@ -54,14 +93,32 @@ fn run_in(
     root: &Path,
     args: &TasksArgs,
     palette: Palette,
+    today: NaiveDate,
+    blame: &Blame<'_>,
     picker: impl Fn(&[PathBuf]) -> Result<PathBuf>,
 ) -> Result<String> {
     let request = Request {
         pattern: args.filter.as_ref().and_then(Filter::pattern),
         menu: args.menu,
     };
-    let scope = if args.all { Scope::All } else { Scope::Actions };
+    let scope = if args.listing.stale {
+        Scope::Stale
+    } else if args.listing.all {
+        Scope::All
+    } else {
+        Scope::Actions
+    };
+    let dirty = dirty_notes(root);
     let mut files = Files::new();
+    let context = RenderContext {
+        root,
+        scope,
+        quickfix: args.quickfix,
+        palette,
+        today,
+        dirty: dirty.as_ref(),
+        blame,
+    };
 
     let selected = if request.menu || args.filter.is_some() {
         // `read_dossiers` rather than the raw listing: the picker should offer
@@ -77,20 +134,35 @@ fn run_in(
     };
 
     if let Some(dossier) = selected {
-        render_one(&mut files, root, &dossier, scope, args.quickfix, palette)
+        render_one(&mut files, &dossier, &context)
     } else {
         let entries = read_entries(&mut files, root)?;
         let dossiers = sources::read_dossiers(&mut files, root)?;
 
-        render_all(
-            &mut files,
-            root,
-            &entries,
-            &dossiers,
-            scope,
-            args.quickfix,
-            palette,
-        )
+        render_all(&mut files, &entries, &dossiers, &context)
+    }
+}
+
+/// The notes with uncommitted changes, when git can tell us.
+///
+/// `None` means the run should not blame anything: there is no `HEAD`, or the
+/// status could not be read. The latter is worth a warning; an unborn
+/// repository is simply a run with no dossier history yet.
+fn dirty_notes(root: &Path) -> Option<HashSet<String>> {
+    match git::has_head(root) {
+        Ok(true) => match git::dirty_names(root, &[DOSSIERS_DIR]) {
+            Ok(names) => Some(names),
+            Err(error) => {
+                eprintln!(
+                    "{}",
+                    style::for_stderr().warning_line(format_args!(
+                        "could not read uncommitted changes: {error:#}"
+                    ))
+                );
+                None
+            }
+        },
+        _ => None,
     }
 }
 
@@ -98,52 +170,80 @@ fn run_in(
 ///
 /// The dossiers arrive already sorted, most recently modified first, from
 /// [`sources::read_dossiers`]: it is the same order `worklog` and the picker
-/// use, and the sealed ones have already been dropped from the list.
+/// use, and the sealed ones have already been dropped from the list. The
+/// stale view sorts them by their oldest stale task instead.
 fn render_all(
     files: &mut Files,
-    root: &Path,
     entries: &[Entry],
     dossiers: &[PathBuf],
-    scope: Scope,
-    quickfix: bool,
-    palette: Palette,
+    context: &RenderContext<'_>,
 ) -> Result<String> {
+    let RenderContext {
+        root,
+        scope,
+        quickfix,
+        palette,
+        today,
+        dirty,
+        blame,
+    } = *context;
+
     // Read and parse every source once, then draw each section from the same
     // trees: rendering section by section would read and parse a dossier once
     // per section.
     let entry_notes: Vec<Note> = entries
         .iter()
         .map(|entry| {
-            Note::read(
+            Ok(Note::read(
                 files,
                 &entry.path,
                 &entry.heading,
                 SourceKind::Entry,
                 palette,
-            )
+            )?
+            .with_uniform(entry.date))
         })
         .collect::<Result<_>>()?;
-    let dossier_notes: Vec<Note> = dossiers
+    let mut dossier_notes: Vec<Note> = dossiers
         .iter()
-        .map(|dossier| {
-            Note::read(
-                files,
-                dossier,
-                &crate::worklog::stem(dossier),
-                SourceKind::Dossier,
-                palette,
-            )
-        })
+        .map(|dossier| dossier_note(files, root, dossier, palette, dirty, blame))
         .collect::<Result<_>>()?;
 
+    if scope == Scope::Stale {
+        dossier_notes.sort_by(|left, right| {
+            let left_stats = left.staleness(today);
+            let right_stats = right.staleness(today);
+
+            // Oldest first, then the larger backlog, then the stable name.
+            right_stats
+                .oldest
+                .cmp(&left_stats.oldest)
+                .then_with(|| right_stats.count.cmp(&left_stats.count))
+                .then_with(|| {
+                    crate::worklog::stem(&left.path).cmp(&crate::worklog::stem(&right.path))
+                })
+        });
+    }
+
     if quickfix {
-        return Ok(render_quickfix(
-            root,
-            &entry_notes,
-            &dossier_notes,
-            scope,
-            palette,
-        ));
+        return if scope == Scope::Stale {
+            Ok(render_quickfix_stale(
+                root,
+                &entry_notes,
+                &dossier_notes,
+                palette,
+                today,
+            ))
+        } else {
+            Ok(render_quickfix(
+                root,
+                &entry_notes,
+                &dossier_notes,
+                scope,
+                palette,
+                today,
+            ))
+        };
     }
 
     let mut sections: Vec<(Section, Vec<String>)> = Vec::new();
@@ -157,11 +257,11 @@ fn render_all(
         // rule; `push_source` drops a source with nothing for this section.
         for note in &entry_notes {
             if note.kind.shows(section) {
-                push_source(&mut lines, note.lines(section, scope, palette));
+                push_source(&mut lines, note.lines(section, scope, palette, today));
             }
         }
         for note in &dossier_notes {
-            push_source(&mut lines, note.lines(section, scope, palette));
+            push_source(&mut lines, note.lines(section, scope, palette, today));
         }
 
         if !lines.is_empty() {
@@ -169,18 +269,76 @@ fn render_all(
         }
     }
 
-    Ok(assemble(&sections, palette))
+    Ok(assemble(&sections, palette, empty_message(scope)))
+}
+
+/// The line a stale run prints when every section would be empty.
+const fn empty_message(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Stale => NOTHING_STALE,
+        Scope::Actions | Scope::All => NOTHING_ACTIONABLE,
+    }
 }
 
 /// The one dossier a filtered run prints.
-fn render_one(
+fn render_one(files: &mut Files, path: &Path, context: &RenderContext<'_>) -> Result<String> {
+    let RenderContext {
+        root,
+        scope,
+        quickfix,
+        palette,
+        today,
+        dirty,
+        blame,
+    } = *context;
+    let note = dossier_note(files, root, path, palette, dirty, blame)?;
+
+    if quickfix {
+        return if scope == Scope::Stale {
+            Ok(render_quickfix_stale(
+                root,
+                &[],
+                std::slice::from_ref(&note),
+                palette,
+                today,
+            ))
+        } else {
+            Ok(render_quickfix(
+                root,
+                &[],
+                std::slice::from_ref(&note),
+                scope,
+                palette,
+                today,
+            ))
+        };
+    }
+
+    let mut sections: Vec<(Section, Vec<String>)> = Vec::new();
+
+    for &section in scope.sections() {
+        let lines = note.lines(section, scope, palette, today);
+        if !lines.is_empty() {
+            sections.push((section, lines));
+        }
+    }
+
+    Ok(assemble(&sections, palette, empty_message(scope)))
+}
+
+/// Read one dossier and, when it is safe and useful, give it line ages.
+///
+/// A dossier with nothing open has no stale task to mark, a dirty one has no
+/// stable history to ask about, and a blame failure only costs that note its
+/// markers. None of those is a reason to fail the run.
+fn dossier_note(
     files: &mut Files,
     root: &Path,
     path: &Path,
-    scope: Scope,
-    quickfix: bool,
     palette: Palette,
-) -> Result<String> {
+    dirty: Option<&HashSet<String>>,
+    blame: &Blame<'_>,
+) -> Result<Note> {
     let note = Note::read(
         files,
         path,
@@ -189,26 +347,32 @@ fn render_one(
         palette,
     )?;
 
-    if quickfix {
-        return Ok(render_quickfix(
-            root,
-            &[],
-            std::slice::from_ref(&note),
-            scope,
-            palette,
-        ));
+    if !note.has_open() {
+        return Ok(note);
     }
 
-    let mut sections: Vec<(Section, Vec<String>)> = Vec::new();
+    let Some(dirty) = dirty else {
+        return Ok(note);
+    };
 
-    for &section in scope.sections() {
-        let lines = note.lines(section, scope, palette);
-        if !lines.is_empty() {
-            sections.push((section, lines));
+    let name = sources::relative_text(path, root);
+    if dirty.contains(&name) {
+        return Ok(note);
+    }
+
+    match blame(path) {
+        Ok(dates) => Ok(note.with_lines(dates)),
+        Err(error) => {
+            eprintln!(
+                "{}",
+                style::for_stderr().warning_line(format_args!(
+                    "could not read task ages for '{}': {error:#}",
+                    crate::worklog::stem(path)
+                ))
+            );
+            Ok(note)
         }
     }
-
-    Ok(assemble(&sections, palette))
 }
 
 /// One `path:line:column: text` line per task, in the listing's order.
@@ -225,13 +389,14 @@ fn render_quickfix(
     dossiers: &[Note],
     scope: Scope,
     palette: Palette,
+    today: NaiveDate,
 ) -> String {
     let mut lines = Vec::new();
 
     for &section in scope.sections() {
         for note in entries.iter().chain(dossiers) {
             let path = sources::relative_text(&note.path, root);
-            for position in note.positions(section, scope) {
+            for position in note.positions(section, scope, today) {
                 let location = format!("{path}:{}:{}:", position.line, position.column);
                 lines.push(format!(
                     "{} {}",
@@ -245,6 +410,48 @@ fn render_quickfix(
     lines.join("\n")
 }
 
+/// The stale quickfix view: every stale location, oldest first.
+///
+/// The tree keeps its sections, because a reader needs to know whether a task
+/// is to be done or chased. A quickfix list is a queue, so this one drops the
+/// section order and sorts by age across entries and dossiers alike. The task
+/// marker still says what kind of work the location is.
+fn render_quickfix_stale(
+    root: &Path,
+    entries: &[Note],
+    dossiers: &[Note],
+    palette: Palette,
+    today: NaiveDate,
+) -> String {
+    let mut locations: Vec<(String, Position)> = Vec::new();
+
+    for note in entries.iter().chain(dossiers) {
+        let path = sources::relative_text(&note.path, root);
+        for &section in Scope::Stale.sections() {
+            for position in note.positions(section, Scope::Stale, today) {
+                locations.push((path.clone(), position));
+            }
+        }
+    }
+
+    locations.sort_by(|(left_path, left), (right_path, right)| {
+        right
+            .age
+            .cmp(&left.age)
+            .then_with(|| left_path.cmp(right_path))
+            .then_with(|| left.line.cmp(&right.line))
+    });
+
+    locations
+        .into_iter()
+        .map(|(path, position)| {
+            let location = format!("{path}:{}:{}:", position.line, position.column);
+            format!("{} {}", palette.path().paint(&location), position.text)
+        })
+        .collect::<Vec<String>>()
+        .join("\n")
+}
+
 /// The section headings and their trees, spaced so each dossier reads as its
 /// own block.
 ///
@@ -253,9 +460,9 @@ fn render_quickfix(
 /// the first thing in a section gets none. Sections are told apart by two blank
 /// lines, so the wider gap is what says a new heading has started rather than a
 /// new dossier.
-fn assemble(sections: &[(Section, Vec<String>)], palette: Palette) -> String {
+fn assemble(sections: &[(Section, Vec<String>)], palette: Palette, empty: &str) -> String {
     if sections.is_empty() {
-        return NOTHING_ACTIONABLE.to_owned();
+        return empty.to_owned();
     }
 
     let mut blocks: Vec<String> = Vec::new();
@@ -283,6 +490,14 @@ fn assemble(sections: &[(Section, Vec<String>)], palette: Palette) -> String {
     listing
 }
 
+/// Where a note's line ages come from.
+enum NoteDates {
+    /// One date per line, as `git blame` found them.
+    Lines(Vec<Option<NaiveDate>>),
+    /// The note's own date, for every line; entries use this.
+    Uniform(NaiveDate),
+}
+
 /// One note, read and parsed once so every section draws from the same outline.
 struct Note {
     /// The heading as it prints, already painted.
@@ -293,6 +508,8 @@ struct Note {
     kind: SourceKind,
     /// Where the note is, for the quickfix view.
     path: PathBuf,
+    /// What each line's age is based on, when the note has any.
+    dates: Option<NoteDates>,
 }
 
 impl Note {
@@ -311,12 +528,73 @@ impl Note {
             outline: Outline::parse(contents),
             kind,
             path: path.to_path_buf(),
+            dates: None,
         })
     }
 
+    /// Give every line the note's own date.
+    fn with_uniform(mut self, date: NaiveDate) -> Self {
+        self.dates = Some(NoteDates::Uniform(date));
+        self
+    }
+
+    /// Give the lines the dates `git blame` found for them.
+    fn with_lines(mut self, dates: Vec<Option<NaiveDate>>) -> Self {
+        self.dates = Some(NoteDates::Lines(dates));
+        self
+    }
+
+    /// Whether any task in the note is still open.
+    fn has_open(&self) -> bool {
+        self.outline.has_open()
+    }
+
+    /// The stale view of this note's ages, when it has any.
+    fn stale(&self, today: NaiveDate, only: bool) -> Option<Stale<'_>> {
+        let ages = match &self.dates {
+            Some(NoteDates::Lines(dates)) => Ages::Lines(dates),
+            Some(NoteDates::Uniform(date)) => Ages::Uniform(*date),
+            None => return None,
+        };
+
+        Some(Stale {
+            ages,
+            today,
+            threshold: STALE_DAYS,
+            only,
+        })
+    }
+
+    /// The stale tasks in this note, and the oldest of them.
+    fn staleness(&self, today: NaiveDate) -> StaleStats {
+        let Some(stale) = self.stale(today, false) else {
+            return StaleStats::default();
+        };
+
+        self.outline.stale_stats(stale)
+    }
+
     /// The lines this note prints in `section`, empty when it prints none.
-    fn lines(&self, section: Section, scope: Scope, palette: Palette) -> Vec<String> {
-        let lines = self.outline.render(self.kind, section, scope, palette);
+    fn lines(
+        &self,
+        section: Section,
+        scope: Scope,
+        palette: Palette,
+        today: NaiveDate,
+    ) -> Vec<String> {
+        let only = scope == Scope::Stale;
+        let stale = self.stale(today, only);
+
+        // A note with no usable history has no stale task. Without this, the
+        // stale view would fall back to its unfiltered sections and print the
+        // whole note.
+        if only && stale.is_none() {
+            return Vec::new();
+        }
+
+        let lines = self
+            .outline
+            .render_with(self.kind, section, scope, palette, stale);
         if lines.is_empty() {
             return lines;
         }
@@ -328,8 +606,16 @@ impl Note {
     }
 
     /// The tasks this note prints in `section`, as quickfix locations.
-    fn positions(&self, section: Section, scope: Scope) -> Vec<Position> {
-        self.outline.positions(self.kind, section, scope)
+    fn positions(&self, section: Section, scope: Scope, today: NaiveDate) -> Vec<Position> {
+        let only = scope == Scope::Stale;
+        let stale = self.stale(today, only);
+
+        if only && stale.is_none() {
+            return Vec::new();
+        }
+
+        self.outline
+            .positions_with(self.kind, section, scope, stale)
     }
 }
 
@@ -356,6 +642,7 @@ fn push_source(lines: &mut Vec<String>, shown: Vec<String>) {
 struct Entry {
     path: PathBuf,
     heading: String,
+    date: NaiveDate,
 }
 
 /// Every daily entry, oldest date first.
@@ -374,6 +661,7 @@ fn read_entries(files: &mut Files, root: &Path) -> Result<Vec<Entry>> {
         entries.push(Entry {
             path: source.path,
             heading: format!("{date} (entry)"),
+            date,
         });
     }
 
@@ -391,6 +679,7 @@ mod tests {
     use anyhow::Context;
 
     use super::*;
+    use crate::cli::ListingArgs;
     use crate::commands::tests::Scratch;
 
     /// A dossier with unfinished, blocked and finished work in it.
@@ -410,7 +699,7 @@ mod tests {
         TasksArgs {
             filter: None,
             menu: false,
-            all,
+            listing: ListingArgs { all, stale: false },
             quickfix: false,
         }
     }
@@ -421,6 +710,62 @@ mod tests {
             quickfix: true,
             ..args(all)
         }
+    }
+
+    /// Arguments for the stale view.
+    fn stale_args(quickfix: bool) -> TasksArgs {
+        TasksArgs {
+            quickfix,
+            listing: ListingArgs {
+                all: false,
+                stale: true,
+            },
+            ..args(false)
+        }
+    }
+
+    /// A scratch repository with an initial commit, so blame has a `HEAD`.
+    fn committed(name: &str) -> Scratch {
+        let scratch = Scratch::new(name).unwrap();
+        scratch.init_git();
+        scratch
+    }
+
+    /// Commit everything currently in `scratch`.
+    fn commit(scratch: &Scratch) {
+        scratch.git(&["add", "-A"]);
+        scratch.git(&["commit", "-qm", "base"]);
+    }
+
+    /// `days` before the fixed test day.
+    fn ago(days: u64) -> NaiveDate {
+        fixed_today()
+            .checked_sub_days(chrono::Days::new(days))
+            .unwrap()
+    }
+
+    /// The day the command tests run on, so an entry's age is fixed.
+    fn fixed_today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 9, 21).unwrap()
+    }
+
+    /// No history, for tests that do not care about ages.
+    fn no_blame(_: &Path) -> Vec<Option<NaiveDate>> {
+        Vec::new()
+    }
+
+    /// The old four-argument entry point, with a fixed day and no ages.
+    ///
+    /// It keeps the existing tests reading as before; a test that needs stale
+    /// ages calls `super::run_in` with its own blame function.
+    fn run_in(
+        root: &Path,
+        args: &TasksArgs,
+        palette: Palette,
+        picker: impl Fn(&[PathBuf]) -> Result<PathBuf>,
+    ) -> Result<String> {
+        let blame = |path: &Path| Ok(no_blame(path));
+        super::run_in(root, args, palette, fixed_today(), &blame, picker)
     }
 
     /// A picker that fails the test if it is ever consulted.
@@ -653,7 +998,7 @@ mod tests {
         let narrow = run_in(scratch.path(), &args(false), Palette::OFF, no_picker).unwrap();
         assert_eq!(
             section(&narrow, "BLOCKED"),
-            "=== BLOCKED ===\n# 7 - blocked\n- [?] Waiting on John",
+            "=== BLOCKED ===\n# 7 - blocked\n- [?] Waiting on John  [held up: 2]",
             "{narrow}"
         );
         // The work under the wait is not actionable either, so a plain run
@@ -866,7 +1211,10 @@ mod tests {
         let menu = TasksArgs {
             filter: None,
             menu: true,
-            all: false,
+            listing: ListingArgs {
+                all: false,
+                stale: false,
+            },
             quickfix: false,
         };
         let out = run_in(scratch.path(), &menu, Palette::OFF, picked).unwrap();
@@ -923,7 +1271,10 @@ mod tests {
         let filtered = TasksArgs {
             filter: Some(Filter::Matching("other".to_owned())),
             menu: false,
-            all: false,
+            listing: ListingArgs {
+                all: false,
+                stale: false,
+            },
             quickfix: false,
         };
         let out = run_in(scratch.path(), &filtered, Palette::OFF, no_picker).unwrap();
@@ -940,7 +1291,10 @@ mod tests {
         let filtered = TasksArgs {
             filter: Some(Filter::Matching("nonsense".to_owned())),
             menu: false,
-            all: false,
+            listing: ListingArgs {
+                all: false,
+                stale: false,
+            },
             quickfix: false,
         };
 
@@ -974,7 +1328,10 @@ mod tests {
         let filtered = TasksArgs {
             filter: Some(Filter::Newest),
             menu: false,
-            all: false,
+            listing: ListingArgs {
+                all: false,
+                stale: false,
+            },
             quickfix: false,
         };
         let out = run_in(scratch.path(), &filtered, Palette::OFF, picked).unwrap();
@@ -999,7 +1356,10 @@ mod tests {
         let filtered = TasksArgs {
             filter: Some(Filter::Newest),
             menu: false,
-            all: false,
+            listing: ListingArgs {
+                all: false,
+                stale: false,
+            },
             quickfix: false,
         };
         let out = run_in(scratch.path(), &filtered, Palette::OFF, no_picker).unwrap();
@@ -1160,7 +1520,10 @@ dossiers/1234 - refactor auth.md:4:3: - [x] Data structures";
             no_picker,
         )
         .unwrap();
-        assert_eq!(narrow, "dossiers/1 - wait.md:1:1: - [?] Waiting on John");
+        assert_eq!(
+            narrow,
+            "dossiers/1 - wait.md:1:1: - [?] Waiting on John  [held up: 1]"
+        );
 
         let wide = run_in(
             scratch.path(),
@@ -1231,7 +1594,10 @@ dossiers/1 - wait.md:2:3: - [ ] Held up"
         let filtered = TasksArgs {
             filter: Some(Filter::Matching("other".to_owned())),
             menu: false,
-            all: false,
+            listing: ListingArgs {
+                all: false,
+                stale: false,
+            },
             quickfix: true,
         };
         let out = run_in(scratch.path(), &filtered, Palette::OFF, no_picker).unwrap();
@@ -1258,5 +1624,319 @@ dossiers/1 - wait.md:2:3: - [ ] Held up"
         );
         // The task text is not painted, just like doctor's message.
         assert!(!out.contains("\x1b[34m[o]\x1b[0m"), "{out:?}");
+    }
+
+    #[test]
+    fn a_stale_dossier_task_carries_its_age_in_the_tree() {
+        let scratch = committed("tasks-stale-tree");
+        let content = "- [ ] old\n- [ ] fresh\n";
+        scratch.write("dossiers/old.md", content).unwrap();
+        commit(&scratch);
+        let blame = |_: &Path| Ok(vec![Some(ago(70)), Some(ago(1))]);
+
+        let out = super::run_in(
+            scratch.path(),
+            &args(false),
+            Palette::OFF,
+            fixed_today(),
+            &blame,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(
+            out,
+            "=== ACTIONABLE ===\n# old\n- [ ] old  [stale: 70d]\n- [ ] fresh"
+        );
+    }
+
+    #[test]
+    fn the_stale_view_widens_blocked_and_prints_the_stale_children() {
+        let scratch = committed("tasks-stale-blocked");
+        let content = "- [?] wait\n  - [ ] child\n";
+        scratch.write("dossiers/wait.md", content).unwrap();
+        commit(&scratch);
+        let blame = |_: &Path| Ok(vec![Some(ago(1)), Some(ago(70))]);
+
+        let out = super::run_in(
+            scratch.path(),
+            &stale_args(false),
+            Palette::OFF,
+            fixed_today(),
+            &blame,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(
+            out,
+            "=== BLOCKED ===\n# wait\n- [?] wait\n  - [ ] child  [stale: 70d]"
+        );
+    }
+
+    #[test]
+    fn the_default_quickfix_carries_the_stale_marker() {
+        let scratch = committed("tasks-stale-quickfix");
+        scratch.write("dossiers/old.md", "- [ ] old\n").unwrap();
+        commit(&scratch);
+        let blame = |_: &Path| Ok(vec![Some(ago(70))]);
+
+        let out = super::run_in(
+            scratch.path(),
+            &quickfix_args(false),
+            Palette::OFF,
+            fixed_today(),
+            &blame,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(out, "dossiers/old.md:1:1: - [ ] old  [stale: 70d]");
+    }
+
+    #[test]
+    fn the_stale_quickfix_orders_every_location_oldest_first() {
+        let scratch = committed("tasks-stale-quickfix-order");
+        scratch.write("dossiers/a.md", "- [ ] a\n").unwrap();
+        scratch.write("dossiers/b.md", "- [ ] b\n").unwrap();
+        commit(&scratch);
+        let blame = |path: &Path| {
+            let age = if path.ends_with("b.md") { 90 } else { 40 };
+            Ok(vec![Some(ago(age))])
+        };
+
+        let out = super::run_in(
+            scratch.path(),
+            &stale_args(true),
+            Palette::OFF,
+            fixed_today(),
+            &blame,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(
+            out,
+            "dossiers/b.md:1:1: - [ ] b  [stale: 90d]\n\
+             dossiers/a.md:1:1: - [ ] a  [stale: 40d]"
+        );
+    }
+
+    #[test]
+    fn an_entry_task_uses_the_entry_date() {
+        let scratch = Scratch::new("tasks-stale-entry").unwrap();
+        scratch
+            .write("entries/2026-09-19.md", "- [ ] old entry task\n")
+            .unwrap();
+
+        let today = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let blame = |path: &Path| Ok(no_blame(path));
+        let out = super::run_in(
+            scratch.path(),
+            &args(false),
+            Palette::OFF,
+            today,
+            &blame,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(
+            out,
+            "=== ACTIONABLE ===\n# 2026-09-19 (entry)\n\
+             - [ ] old entry task  [stale: 72d]"
+        );
+    }
+
+    #[test]
+    fn a_dirty_dossier_is_not_blamed() {
+        let scratch = committed("tasks-stale-dirty");
+        scratch.write("dossiers/dirty.md", "- [ ] old\n").unwrap();
+        commit(&scratch);
+        scratch
+            .write("dossiers/dirty.md", "- [ ] old\n- [ ] edited\n")
+            .unwrap();
+        let blame = |_: &Path| -> Result<Vec<Option<NaiveDate>>> {
+            panic!("a dirty dossier should not be blamed")
+        };
+
+        let out = super::run_in(
+            scratch.path(),
+            &args(false),
+            Palette::OFF,
+            fixed_today(),
+            &blame,
+            no_picker,
+        )
+        .unwrap();
+
+        assert!(out.contains("- [ ] old"), "{out}");
+        assert!(!out.contains("[stale:"), "{out}");
+
+        let stale = super::run_in(
+            scratch.path(),
+            &stale_args(false),
+            Palette::OFF,
+            fixed_today(),
+            &blame,
+            no_picker,
+        )
+        .unwrap();
+        assert_eq!(stale, NOTHING_STALE);
+    }
+
+    #[test]
+    fn a_finished_only_dossier_is_not_blamed() {
+        let scratch = committed("tasks-stale-finished");
+        scratch.write("dossiers/done.md", "- [x] done\n").unwrap();
+        commit(&scratch);
+        let blame = |_: &Path| -> Result<Vec<Option<NaiveDate>>> {
+            panic!("a finished-only dossier should not be blamed")
+        };
+
+        let out = super::run_in(
+            scratch.path(),
+            &args(true),
+            Palette::OFF,
+            fixed_today(),
+            &blame,
+            no_picker,
+        )
+        .unwrap();
+
+        assert!(out.contains("- [x] done"), "{out}");
+        assert!(!out.contains("[stale:"), "{out}");
+    }
+
+    #[test]
+    fn the_stale_tree_puts_entries_first_then_the_oldest_dossier() {
+        let scratch = committed("tasks-stale-order");
+        scratch
+            .write("entries/2026-07-01.md", "- [ ] entry\n")
+            .unwrap();
+        scratch.write("dossiers/a.md", "- [ ] a\n").unwrap();
+        scratch.write("dossiers/b.md", "- [ ] b\n").unwrap();
+        commit(&scratch);
+        let today = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let old_a = today
+            .checked_sub_days(chrono::Days::new(40))
+            .unwrap_or(today);
+        let old_b = today
+            .checked_sub_days(chrono::Days::new(90))
+            .unwrap_or(today);
+        let blame = |path: &Path| {
+            let date = if path.ends_with("b.md") { old_b } else { old_a };
+            Ok(vec![Some(date)])
+        };
+
+        let out = super::run_in(
+            scratch.path(),
+            &stale_args(false),
+            Palette::OFF,
+            today,
+            &blame,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(
+            out,
+            "=== ACTIONABLE ===\n\
+             # 2026-07-01 (entry)\n\
+             - [ ] entry  [stale: 152d]\n\
+             \n\
+             # b\n\
+             - [ ] b  [stale: 90d]\n\
+             \n\
+             # a\n\
+             - [ ] a  [stale: 40d]"
+        );
+    }
+
+    #[test]
+    fn real_blame_marks_the_old_line_and_leaves_the_new_one_alone() {
+        let scratch = Scratch::new("tasks-stale-real-blame").unwrap();
+        scratch.init_git();
+        let old = fixed_today()
+            .checked_sub_days(chrono::Days::new(70))
+            .unwrap_or_else(fixed_today);
+        let recent = fixed_today()
+            .checked_sub_days(chrono::Days::new(2))
+            .unwrap_or_else(fixed_today);
+        let old_commit = format!("{old}T12:00:00");
+        let recent_commit = format!("{recent}T12:00:00");
+
+        scratch.write("dossiers/real.md", "- [ ] old\n").unwrap();
+        scratch.git(&["add", "dossiers/real.md"]);
+        scratch.git_at(&["commit", "-qm", "old"], &old_commit);
+        scratch
+            .write("dossiers/real.md", "- [ ] old\n- [ ] new\n")
+            .unwrap();
+        scratch.git_at(&["commit", "-qam", "new"], &recent_commit);
+
+        let blame = |path: &Path| git::blame_dates(scratch.path(), path);
+        let out = super::run_in(
+            scratch.path(),
+            &args(false),
+            Palette::OFF,
+            fixed_today(),
+            &blame,
+            no_picker,
+        )
+        .unwrap();
+
+        assert!(out.contains("- [ ] old  [stale: 70d]"), "{out}");
+        assert!(out.contains("- [ ] new"), "{out}");
+        assert!(!out.contains("- [ ] new  [stale:"), "{out}");
+    }
+
+    #[test]
+    fn the_stale_view_has_its_own_empty_message() {
+        let scratch = committed("tasks-stale-empty");
+        scratch.write("dossiers/fresh.md", "- [ ] fresh\n").unwrap();
+        commit(&scratch);
+        let blame = |_: &Path| Ok(vec![Some(ago(1))]);
+
+        let out = super::run_in(
+            scratch.path(),
+            &stale_args(false),
+            Palette::OFF,
+            fixed_today(),
+            &blame,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(out, NOTHING_STALE);
+    }
+
+    #[test]
+    fn the_default_tree_announces_the_work_a_wait_hides() {
+        let scratch = Scratch::new("tasks-held-up-tree").unwrap();
+        scratch
+            .write("dossiers/wait.md", "- [?] wait\n  - [ ] child\n")
+            .unwrap();
+
+        let out = run_in(scratch.path(), &args(false), Palette::OFF, no_picker).unwrap();
+
+        assert_eq!(out, "=== BLOCKED ===\n# wait\n- [?] wait  [held up: 1]");
+    }
+
+    #[test]
+    fn the_default_quickfix_announces_the_work_a_wait_hides() {
+        let scratch = Scratch::new("tasks-held-up-quickfix").unwrap();
+        scratch
+            .write("dossiers/wait.md", "- [?] wait\n  - [ ] child\n")
+            .unwrap();
+
+        let out = run_in(
+            scratch.path(),
+            &quickfix_args(false),
+            Palette::OFF,
+            no_picker,
+        )
+        .unwrap();
+
+        assert_eq!(out, "dossiers/wait.md:1:1: - [?] wait  [held up: 1]");
     }
 }

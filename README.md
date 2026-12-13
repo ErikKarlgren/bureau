@@ -20,6 +20,7 @@ bureau new entry
 bureau worklog refactor
 bureau tasks
 bureau tasks --all
+bureau tasks --stale
 bureau tasks --quickfix
 bureau report
 bureau report --from "a week ago"
@@ -127,17 +128,22 @@ those tasks print; a template heading that adds no distinction — `## Pending`
 in `ACTIONABLE`/`BLOCKED`, `## Completed` in `FINISHED`, `## Notes` in an
 entry — is left out when it is the only group. `BLOCKED` lists the `[?]` tasks
 themselves — what you are waiting on — and the work a wait is holding up stays
-out of the listing until `--all` asks for it. Output is coloured when it goes
-to a terminal — blue for what can be picked up, cyan once it has been started,
-magenta for what is waiting on somebody, green for what is over, and dim for
-the lines that are only there to give context — and plain text when it is piped
-or `NO_COLOR` is set. Tasks in a daily entry are listed under their date,
-oldest first, before the dossiers, which follow most recently modified first.
-`--filter [<pattern>]`
+out of the listing until `--all` asks for it; a wait that hides work says
+`[held up: 3]` so the count is not forgotten. A task that has gone 30 days
+without a change is marked `[stale: 73d]`, and `bureau tasks --stale` lists only
+those, oldest first. A task is as new as the newest bullet under it, so work on
+a subtask keeps its parent fresh; a daily entry's tasks use the entry's date.
+Output is coloured when it goes to a terminal — blue for what can be picked up,
+cyan once it has been started, magenta for what is waiting on somebody, green
+for what is over, yellow for a stale task's age and a wait's held-up count, and dim for the lines that are
+only there to give context — and plain text when it is piped or `NO_COLOR` is
+set. Tasks in a daily entry are listed under their date, oldest first, before
+the dossiers, which follow most recently modified first; `--stale` keeps the
+entries first but orders dossiers by their oldest stale task. `--filter [<pattern>]`
 narrows the listing to one dossier the same way `bureau worklog` picks one,
 `--menu` opens the picker over all of them instead, and sealed dossiers are
-never listed, not even with `--all`. The exact rules, output format and
-examples live in [`docs/subcommands/tasks.md`](docs/subcommands/tasks.md).
+never listed, not even with `--all` or `--stale`. The exact rules, output format
+and examples live in [`docs/subcommands/tasks.md`](docs/subcommands/tasks.md).
 
 `bureau report [<date>] [--from <date>] [--to <date>] [--no-diff] [--filter <pattern>] [--menu]`
 prints the work in a period: each day's entry notes and the dossier worklogs

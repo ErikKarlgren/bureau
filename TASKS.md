@@ -17,6 +17,13 @@
       of only listing what is left. Keep it out of v1: print tasks, no numbers.
       The tree already keeps a marker on every node, so this is a counting pass
       over data the parser has anyway.
+- [ ] `bureau tasks` blame cache: exact stale ages cost one `git blame` per open
+      dossier. Cache the per-line author dates by content hash under
+      `.git/bureau/ages` (disposable, never committed), so only changed
+      dossiers are blamed again. Add it when the blame phase exceeds roughly
+      0.5-1 s on `bureau tasks --quickfix`; the five-year projection is ~40 s
+      serial for 400 open dossiers, and a cold cache pays that once. The
+      optional commit-graph from `bureau init` helps by about 1.3x.
 - [ ] `bureau tasks`: show "ready-to-close" dossiers. After `bureau seal` has been implemented, `bureau tasks` must check if there are any "open" dossiers that only contain "finished" tasks (i.e. `[x]` or `[-]`). For all such dossiers, print a warning after printing all found tasks. The goal is reminding the user to clean the output of `bureau tasks --all` by sealing ready-to-close dossiers.
 - [ ] `bureau tasks`: warn about "stale dossiers", which means dossiers that haven't been sealed, still have non-finished tasks, and haven't been worked on in the last X days/weeks. This should provide a lot of value in the future if the user ends up having dozens of dossiers to remind them to take care of old non-finished work. Checking how long they haven't been worked on would depend on the last date they have in the `Worklog` section and compare it to their mtime. In fact, we could maybe extend this to also warn about dossiers that don't have any worklogs and which already are X days old, all to remind the user of working on them, but I'm slightly less sure about how to implement this.
 - [ ] Maybe fix later: `bureau tasks` treats a task inside a fenced (or indented)

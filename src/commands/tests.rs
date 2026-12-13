@@ -81,6 +81,28 @@ impl Scratch {
         );
     }
 
+    /// Run git with both dates pinned, so a line's age does not depend on the
+    /// day the test runs.
+    pub fn git_at(&self, args: &[&str], when: &str) {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(self.path())
+            .env("GIT_AUTHOR_NAME", "bureau")
+            .env("GIT_AUTHOR_EMAIL", "bureau@example.invalid")
+            .env("GIT_COMMITTER_NAME", "bureau")
+            .env("GIT_COMMITTER_EMAIL", "bureau@example.invalid")
+            .env("GIT_AUTHOR_DATE", when)
+            .env("GIT_COMMITTER_DATE", when)
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     /// Run git in this root and return what it wrote to standard output.
     #[must_use]
     pub fn git_output(&self, args: &[&str]) -> String {

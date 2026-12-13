@@ -13,7 +13,7 @@ and never commits.
 ## Usage
 
 ```bash
-bureau tasks [--filter [<pattern>]] [--menu] [--all] [--quickfix]
+bureau tasks [--filter [<pattern>]] [--menu] [--all | --stale] [--quickfix]
 ```
 
 | Argument | Meaning |
@@ -21,10 +21,13 @@ bureau tasks [--filter [<pattern>]] [--menu] [--all] [--quickfix]
 | `--filter [<pattern>]` | With no pattern: the most recently modified dossier. With a pattern: the dossier whose name contains it (case-insensitive). If several match, the same picker `worklog` uses opens. Entries are never included in a filtered run. The pattern is a separate argument, as in `--filter auth`; `--filter` on its own takes the newest dossier. |
 | `--menu` | Open that picker over every dossier instead of filtering. Cannot be combined with `--filter`: the two are mutually exclusive, and the parser rejects them together. |
 | `--all` | Widen the listing to the work there is nothing to do about: the `FINISHED` section, for dossiers only, and the tasks a `[?]` is holding up, in `BLOCKED`. |
-| `--quickfix` | Print one `path:line:column: text` location per task instead of the tree, for an editor's quickfix list. Selection and `--all` keep their usual meaning. |
+| `--stale` | List only tasks whose age is at least 30 days. It widens `BLOCKED` itself, so stale work under a wait is listed too, and it never prints `FINISHED`. Cannot be combined with `--all`: one widens the listing, the other narrows it. |
+| `--quickfix` | Print one `path:line:column: text` location per task instead of the tree, for an editor's quickfix list. Selection, `--all` and `--stale` keep their usual meaning. |
 
 No arguments: every source, `ACTIONABLE` and `BLOCKED` only, with `BLOCKED`
-holding the `[?]` tasks on their own.
+holding the `[?]` tasks on their own. A wait that hides open work is annotated
+with how much it hides; `--stale` instead lists only the old work, and `--all`
+prints the hidden branch without the annotation.
 
 ### Selection
 
@@ -107,6 +110,67 @@ $ bureau tasks --all
   - [o] Port the callers
 ```
 
+### Stale and held-up annotations
+
+Two annotations can follow a task's text. Both are preceded by **two spaces**,
+so they read as a note about the line rather than as part of the task, and both
+stay plain text when colour is off.
+
+`[held up: N]` appears on a `[?]` line in the default view when the work under
+the wait is hidden. It counts every unfinished task in the wait's subtree,
+however deep: the wait itself and finished/cancelled tasks are not counted, and
+a nested wait and its work are. The annotation is omitted when the count is
+zero. It is deliberately absent under `--all`, where the work is printed, and
+under `--stale`, which asks a different question.
+
+`[stale: 73d]` appears on an open task that has not changed for 30 days or more.
+A task's age is the age of its newest bullet: the task's own line or any bullet
+below it, task or non-task. Work on a subtask therefore keeps its parent fresh,
+and a stale child can still be marked under a fresh parent. Entries never use
+blame: every task in an entry has the entry's date as its age. Finished tasks
+are never stale.
+
+A dossier with uncommitted changes is not blamed, so its tasks have no ages and
+no stale markers until the changes are committed. An untracked note, or a
+repository with no `HEAD`, is treated the same way. Colour only repeats what
+the text says: the stale annotation is bold yellow in the tree and plain in
+quickfix; the held-up count is drawn the same way.
+
+If a wait is both stale and hiding work, the stale annotation comes first:
+
+```text
+- [?] API: waiting on John  [stale: 73d]  [held up: 2]
+```
+
+`--stale` keeps only the stale tasks. It widens `BLOCKED` itself, so stale work
+under a wait is listed even when the wait is fresh; the fresh wait then prints
+as context without an annotation:
+
+```text
+$ bureau tasks --stale
+=== BLOCKED ===
+# 1234 - refactor auth
+- [?] API: waiting on John
+  - [ ] Port the callers  [stale: 70d]
+  - [ ] Regenerate the client  [stale: 65d]
+```
+
+Without `--quickfix`, the stale tree keeps its sections. Entries stay first,
+oldest date first; dossiers follow by their oldest stale task, ties broken by
+the number of stale tasks and then by name. `--stale --quickfix` prints one
+location per stale task, oldest first, and ignores the sections: the quickfix
+list is a queue, and the task marker still says whether a location is work to
+do or a wait to chase.
+
+A stale run whose sections are all empty prints exactly:
+
+```text
+No stale tasks
+```
+
+`--stale` and `--all` are rejected together. `--filter` and `--menu` still
+select one dossier, and only that dossier is blamed.
+
 ### Shape rules
 
 - Sections print in the order `ACTIONABLE`, `BLOCKED`, `FINISHED`. A section with
@@ -114,9 +178,10 @@ $ bureau tasks --all
 - `--all` widens `BLOCKED` as well as adding `FINISHED`: a `[?]` is listed on
   its own, and the work it is holding up is listed under it. A `[?]` nested
   further down is a wait in its own right, so it is listed either way, together
-  with the chain of tasks that reaches it.
+  with the chain of tasks that reaches it. The held-up count is not printed in
+  this wider view: the work it would count is already there.
 - `FINISHED` is a dossiers-only section. A finished task in a daily entry is
-  never printed, with or without `--all`; entries appear in `ACTIONABLE` and
+  never printed, with or without `--all` or `--stale`; entries appear in `ACTIONABLE` and
   `BLOCKED` and nowhere else. Daily entry tasks are meant to be closed the day
   they are written, so a finished one is a leftover rather than history worth
   keeping a listing of.
@@ -131,7 +196,13 @@ $ bureau tasks --all
   the work to pick up first. Then dossiers, most recently modified first, file
   name ascending as the tiebreak (a fresh `git clone` stamps every file with
   one time, so the tiebreak decides the whole order there). A dossier whose
-  modification time cannot be read sorts after the ones that have one.
+  modification time cannot be read sorts after the ones that have one. In a
+  stale run, entries stay first and dossiers follow by their oldest stale task,
+  then by the number of stale tasks and finally by name.
+- Annotations follow a task's text after two spaces. A wait in the default view
+  says `[held up: N]`; an open task says `[stale: 73d]` when it is at least 30
+  days old. When both apply, stale comes first. The note itself is never
+  changed, and `--quickfix` carries the same text.
 - Source headings: an entry is `# YYYY-MM-DD (entry)`, a dossier is its file
   name without the extension. A note's own `##` and deeper headings print as
   context where a task under them prints; see [Headings](#headings).
@@ -239,6 +310,12 @@ anything unfinished and no entry has anything at all — an entry holding nothin
 but finished tasks prints this line, because those tasks are not shown
 anywhere either.
 
+A stale run with nothing stale prints exactly:
+
+```
+No stale tasks
+```
+
 `--quickfix` has no empty message: it prints nothing on stdout and exits 0, so
 a pipe never carries a line that is not a location.
 
@@ -270,15 +347,16 @@ path:line:column: text
   four display columns the nesting rule gives it. This is why a nested task can
   say `:3:` while the listing prints it two spaces in.
 - `text` is the task as the listing prints it, at no indentation and with no
-  colour: `- [ ] …`, `1. [o] …`, and so on. The marker is what says which
-  section the task belongs to.
+  colour, including any `[stale: 73d]` or `[held up: N]` annotation:
+  `- [ ] …`, `1. [o] …`, and so on. The marker is what says which section the
+  task belongs to.
 
 Only tasks that belong to a section are locations. The ancestors and note
 headings that give the tree its shape are context, so they are left out; a
 finished parent that is only the way to an open child is left out too. The
 path rules are the listing's as well: a closed subtree under a closed task with
 open work below it is not walked into, so it is not a set of locations either.
-Entries still have no `FINISHED` tasks, with or without `--all`.
+Entries still have no `FINISHED` tasks, with or without `--all` or `--stale`.
 
 The order is the listing's order with the chrome removed: sections print in
 `ACTIONABLE`, `BLOCKED`, `FINISHED` order; within a section the sources keep
@@ -286,6 +364,10 @@ their usual order (entries oldest first, then dossiers most recently modified
 first); within a source the tasks are in document order. The sections do not
 print their `=== … ===` rules or the `# <source>` headings, because those are
 not locations.
+
+`--stale --quickfix` is the exception: it drops the section order and prints
+every stale location oldest first, then by path and line. The stale annotation
+is part of each location's text, so the list is both the queue and its ages.
 
 `--filter` and `--menu` select a dossier exactly as they do for the tree, so a
 filtered quickfix run contains only that dossier's locations. An unreadable note
@@ -307,8 +389,8 @@ from the repository root is what makes the relative paths resolve.
 
 The `.nvim.lua` written by `bureau init` also defines `:Bureau tasks` and
 `:Bureau tasks-telescope`: the first fills and opens the quickfix list, the
-second opens a Telescope picker without touching it, and both accept `--all`.
-See [`init.md`](init.md).
+second opens a Telescope picker without touching it, and both accept `--all` or
+`--stale`. See [`init.md`](init.md).
 
 ## Colour
 
@@ -329,9 +411,11 @@ emphasis, and prints byte for byte what it printed before colour existed.
 | `## <heading>` and deeper, from the note | plain |
 | every other task line | dim |
 | a bullet with no marker | dim |
+| `[stale: 73d]` | bold yellow |
+| `[held up: N]` | bold yellow |
 | `path:line:column:` in `--quickfix` | cyan |
 | the task text after that location | plain |
-| `No actionable tasks` | plain |
+| `No actionable tasks` and `No stale tasks` | plain |
 
 **Only the source heading is bold.** The `# <heading>` line is generated by the
 command and identifies the source; headings from the note are content, so they
@@ -352,9 +436,16 @@ colour survives long task text and copy-paste. The exception is the dim
 register, which is about a line's place in the listing rather than about its
 marker, and covers the whole line.
 
+**The stale annotation is not a section marker.** It is drawn bold yellow
+wherever a stale task prints, even on a line the section is only using as
+context, and it is appended after the task text rather than around a marker.
+The held-up annotation is bold yellow in the tree for the same reason: the
+`[?]` already carries the state, but the count is a warning that work is
+hidden. In quickfix both annotations are plain.
+
 **The palette is the eight basic `ANSI` colours**, plus the bold and dim
 attributes: no 256-colour, no truecolor, and no bright slots, so the terminal's
-theme decides the shades. Only blue, cyan, magenta and green are ever used.
+theme decides the shades. Blue, cyan, magenta, green and yellow are used.
 `[.]` and `[o]` share a hue on purpose: both mean the work has been started, and
 the marker itself is what tells them apart.
 
@@ -409,7 +500,8 @@ never renumbers the rest, so a listing that leaves `2.` out can show `1.` and
 A `[?]` task belongs to `BLOCKED` alone, even though there is still work to do
 on it: `ACTIONABLE` is the list of things that can be picked up, and something
 waiting on somebody else is not one of them. Neither is anything under it,
-which is why that branch takes `--all` to be listed at all.
+which is why that branch takes `--all` to be listed at all, and `--stale` when
+only its old part is wanted.
 
 Any other symbol (`[!]`, `[>]`, `[X]`, …) is not a recognised marker, so the
 bullet is treated as prose and ignored. Nothing is reported about it: this is a
@@ -506,8 +598,10 @@ State predicates:
 - **finished**: `[x]`, `[-]`
 - **waiting**: the marker is `[?]`
 - **blocked**: waiting, or under a task that is
+- **stale**: open, and at least 30 days since the newest bullet in its subtree
+- **held up**: an unfinished task below a waiting task, at any depth
 
-The first two are read off a marker and the last two are not. `waiting` is
+The first two are read off a marker and the last three are not. `waiting` is
 exactly the `[?]` marker. `blocked` is derived: a task is blocked when it is
 `[?]`, or when any of its ancestors is. A `[?]` task is therefore open *and*
 blocked, which is what keeps it out of `ACTIONABLE`, while `BLOCKED` is where
@@ -515,8 +609,10 @@ the wait itself is listed.
 
 `waiting` and `blocked` are kept apart because `BLOCKED` is about the waits you
 can chase, not about the work they are holding up. The two differ only for a
-task nested under a `[?]`, and that difference is exactly what `--all` asks
-for.
+task nested under a `[?]`, and that difference is exactly what `--all` and
+`--stale` ask for. `stale` is a filter over the task itself: it changes what
+matches, not which section a task belongs to. `held up` is not a section at
+all; it is the count on a wait whose subtree the default view hides.
 
 Section predicates. A *match* is what a section is about; the next subsection
 turns matches into printed lines:
@@ -524,7 +620,7 @@ turns matches into printed lines:
 | Section | A task matches when |
 |---|---|
 | `ACTIONABLE` | it is open and not blocked |
-| `BLOCKED` | it is waiting; with `--all`, it is blocked |
+| `BLOCKED` | it is waiting; with `--all` or `--stale`, it is blocked |
 | `FINISHED` | it is finished **and** it has no unfinished descendant |
 
 A task's marker is a statement about *that task*, and each section takes it at
@@ -553,7 +649,8 @@ it. In `ACTIONABLE` and in `BLOCKED` a finished task is let in for exactly that
 reason — it is the context for the work left under it — and its own marker is
 printed unchanged. A finished task with nothing unfinished below it has no such
 reason, so those sections do not print it at all; `--all` is how closed work is
-asked for, and `FINISHED` is where it is printed.
+asked for, and `FINISHED` is where it is printed. `--stale` never prints
+`FINISHED`: a finished task is not stale.
 
 ### Rendering a section
 
@@ -627,12 +724,18 @@ came from, and the gaps are the design, not a bug:
 - Nothing below a `[?]` appears in `ACTIONABLE`, at any depth, because being
   under a block is what blocked means. It is not listed under `BLOCKED` either:
   that section is about the waits themselves, so the work a wait is holding up
-  is hidden until `--all` asks for it. The task *above* the block is a
+  is hidden until `--all` or `--stale` asks for it. The task *above* the block is a
   different matter: it is open, it is not blocked, and it prints as a line of
   its own, since the only thing that could print under it is the blocked work.
 - `--all` does not put finished work into `BLOCKED`, even when it sits inside a
   blocked branch: a closed task is listed in `FINISHED` or nowhere, at either
   width.
+- `--stale` does not put stale work into `ACTIONABLE` when it sits under a
+  wait. It widens `BLOCKED` instead, so the wait prints as context and the
+  stale branch below it is listed there.
+- A wait's `[held up: N]` is not printed under `--all` or `--stale`: the first
+  prints the work, and the second is about age rather than about what is
+  hidden.
 - A finished task in an entry is not printed. `FINISHED` covers dossiers only:
   the section exists to show work that is worth reviewing later, and a ticked
   line in a day's notes has already served its purpose. Nothing is lost by it
@@ -656,7 +759,7 @@ came from, and the gaps are the design, not a bug:
 | Directory | Heading | Sort key |
 |---|---|---|
 | `entries/*.md` | `YYYY-MM-DD (entry)` | the date in the file name, oldest first |
-| `dossiers/*.md` | file stem | modification time, newest first, then file name |
+| `dossiers/*.md` | file stem | modification time, newest first, then file name; in `--stale`, the oldest stale task |
 
 Both directories are optional; neither existing is simply "no sources". A file
 whose name is not a date in `entries/`, or not `.md`, is skipped. A file that
@@ -665,7 +768,7 @@ happens to end in `.md` -- is skipped with a warning, so one bad note does not
 hide every other one. Nothing is read outside those two directories.
 
 **Sealed dossiers are skipped, always.** A dossier whose YAML frontmatter has a
-`sealed:` field is never read, not even with `--all`. `bureau seal` does not
+`sealed:` field is never read, not even with `--all` or `--stale`. `bureau seal` does not
 exist yet; the check is written now, in one predicate at the file-discovery
 layer, so that adding the command later cannot accidentally expose sealed
 notes.
@@ -676,12 +779,13 @@ notes.
 |---|---|
 | `src/tasks.rs` (new) | markers, indentation, the tree, headings, the predicates, the renderer, and the line and byte column each node was read from. Pure functions over `&str`, in the style of `src/worklog.rs` |
 | `src/heading.rs` (new) | ATX heading parsing, shared with `bureau report` |
-| `src/commands/tasks.rs` (new) | root, file discovery, reading, selection, the tree and quickfix renderers, printing. The `run` / `run_in` split from `src/commands/worklog.rs` |
-| `src/cli.rs` | `Command::Tasks(TasksArgs)` and the args struct |
+| `src/commands/tasks.rs` (new) | root, file discovery, reading, selection, the tree and quickfix renderers, the blame provider, printing. The `run` / `run_in` split from `src/commands/worklog.rs` |
+| `src/git.rs` | `blame_dates` reads `git blame --line-porcelain -w` into one author date per line; `dirty_names` batches the uncommitted check |
+| `src/cli.rs` | `Command::Tasks(TasksArgs)` and the args structs |
 | `src/commands/mod.rs` | one `match` arm |
 | `src/commands/sources.rs` (new) | `read_markdown(dir)`, `by_recency`, `relative`, `file_name` and the sealed check, moved out of `src/commands/worklog.rs` and shared |
 | `src/commands/paths.rs` | nothing new unless a heading constant is needed |
-| `src/style.rs` (new) | the palette, the marker rule and the decision to draw at all. Pure except for reading the environment and `stdout` |
+| `src/style.rs` (new) | the palette, the marker rule, the stale annotation's warning hue and the decision to draw at all. Pure except for reading the environment and `stdout` |
 | `README.md` | the `bureau tasks` paragraph, matching this spec |
 
 The split is the one the crate already uses: `tasks.rs` holds the fiddly parts
@@ -706,9 +810,9 @@ struct Node {
 An arena with indices sidesteps the borrow checker for a tree that is built
 top-down and read bottom-up, and it keeps every rule a plain function of
 `(tree, predicate)`. The marker is kept on every node, including the ones that
-are only printed as ancestors, so the model already carries what a per-source
-count of each state would need; nothing counts anything in v1
-(`TASKS.md`).
+are only printed as ancestors. A second pass folds each subtree's newest bullet
+into a per-node age; the held-up count is a walk of the same children. Neither
+needs a second parse of the note.
 
 The outline wraps that: a file is split at its headings into blocks, each block
 keeps the heading path above it and its own `Tree`. A heading is a boundary, so
@@ -754,6 +858,16 @@ the tree inside a block never sees a bullet from another block.
   two heading blocks and CRLF; a tab counts as one byte even though nesting
   counts it as four; only section matches are positions, so an ancestor that is
   not the section's subject is absent; entries have no `FINISHED` positions.
+- Stale ages: a 30-day task is stale and a 29-day one is not; a newer child or
+  non-task bullet keeps its parent fresh; a stale child under a fresh parent is
+  marked on its own line; a finished task is never stale; a uniform entry date
+  marks every task; the future clamps to zero; the oldest stale age and count
+  are reported for ordering.
+- Annotations: the marker follows two spaces; the stale marker is bold yellow
+  and the text stays plain; a wait with hidden work says `[held up: N]`, also
+  bold yellow, and the count excludes the wait and finished tasks, includes
+  nested work, and is suppressed under `--all` and `--stale`; stale comes
+  before held-up.
 - Colour in the renderer: a coloured run paints the marker and leaves the text
   alone, dims a line that is only there for context, dims a bullet with no
   marker, and with colour off produces exactly the plain lines.
@@ -778,6 +892,15 @@ the tree inside a block never sees a bullet from another block.
 - A dossier with only finished tasks appears with `--all` and not without.
 - A `[ ]` under a `[?]` is absent from the whole run without `--all`, and listed
   under `BLOCKED` with it.
+- The default tree and quickfix put `[held up: N]` on a wait; `--all` prints the
+  work without the count.
+- A stale dossier task carries `[stale: 73d]` in the tree and quickfix; a dirty
+  dossier is not blamed; a finished-only dossier is not blamed; entries use the
+  entry date; the stale empty state says `No stale tasks`.
+- `--stale` widens `BLOCKED`, includes stale work under a fresh wait, keeps
+  entries first and orders dossiers by oldest stale task; `--stale --quickfix`
+  orders every location oldest first.
+- A real blame run marks an old line and leaves a new one alone.
 - An entry with finished tasks in it prints nothing for them, with `--all` set,
   while its unfinished tasks still print.
 - A dossier's own headings reach the output, with the generic ones hidden when
@@ -792,10 +915,10 @@ the tree inside a block never sees a bullet from another block.
   filtered run contains one dossier; the empty view prints nothing; the location
   is cyan in a coloured run and the task text is not painted.
 
-`run_in` takes the root, the args, the palette and the picker, so these run
-against a scratch directory. The `Scratch` helper currently lives in
-`src/commands/worklog.rs`'s test module and should move to a shared test module
-rather than be copied.
+`run_in` takes the root, the args, the palette, the day, the blame provider and
+the picker, so these run against a scratch directory; the test module's
+four-argument helper fills in a fixed day and an empty history. The `Scratch`
+helper lives in the shared test module.
 
 ## Manual check
 
@@ -806,6 +929,9 @@ cargo run -- tasks
 cargo run -- tasks --all
 cargo run -- tasks --filter auth
 cargo run -- tasks --quickfix
+cargo run -- tasks --stale
+cargo run -- tasks --stale --quickfix
+cargo run -- tasks --all --stale       # rejected by the parser
 cargo run -- tasks --quickfix | cat    # plain: no escapes reach a pipe
 cargo run -- tasks | cat               # plain: no escapes reach a pipe
 NO_COLOR=1 cargo run -- tasks          # plain, in a terminal
@@ -829,7 +955,7 @@ NO_COLOR=1 cargo run -- tasks          # plain, in a terminal
 - Windows consoles that do not understand `ANSI` escapes. Colour is written
   wherever a terminal is attached; enabling virtual terminal processing on a
   legacy `conhost` needs a platform call that `std` does not make.
-- Filters over entries, over task text, or over states (`--pending`,
-  `--blocked`, `--finished`).
+- Filters over entries, over task text, or over the other states (`--pending`,
+  `--blocked`, `--finished`). `--stale` is the one state filter.
 - Statistics. "18 of 20 done" per dossier is a nice idea and nothing in the
   design blocks it later, but v1 prints tasks and no numbers (`TASKS.md`).

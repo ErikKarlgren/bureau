@@ -1,11 +1,11 @@
 //! The little bit of `git` that bureau needs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, bail};
-use chrono::NaiveDate;
+use chrono::{DateTime, Local, NaiveDate};
 
 use crate::Result;
 
@@ -444,6 +444,192 @@ pub fn is_dirty(root: &Path, path: &Path) -> Result<bool> {
     }
 
     Ok(!output.stdout.is_empty())
+}
+
+/// The author date of every line of `path` at `HEAD`.
+///
+/// The date is the one git blames the current line on: `author-time` from
+/// `git blame --line-porcelain`, converted to the machine's local calendar. Lines
+/// git cannot attribute are `None`; the vector is indexed by the 0-based line
+/// number, so a task at line 12 reads `dates.get(11)`.
+///
+/// `-w` keeps a whitespace-only edit from resetting a line's age, which is the
+/// difference between "the task was rewritten" and "the file was reindented".
+/// The caller decides whether a dossier is safe to blame at all: an untracked,
+/// unborn or dirty note has no stable history to ask about.
+///
+/// # Errors
+///
+/// Fails when `git` cannot be run, when it cannot read the path's history, or
+/// when the output cannot be parsed.
+pub fn blame_dates(root: &Path, path: &Path) -> Result<Vec<Option<NaiveDate>>> {
+    let output = Command::new("git")
+        .arg("--no-pager")
+        .args(["blame", "--line-porcelain", "-w", "--"])
+        .arg(relative(root, path))
+        .current_dir(root)
+        .output()
+        .context("could not run git")?;
+
+    if !output.status.success() {
+        bail!("git blame failed: {}", stderr(&output));
+    }
+
+    parse_blame(&output.stdout)
+}
+
+/// Read `git blame --line-porcelain` output into one author date per current line.
+///
+/// A group starts with `<sha> <orig> <final> <count>` and carries the commit
+/// metadata before its first line. The lines after it each repeat
+/// `<sha> <orig> <final>` without metadata, so the date read from the group's
+/// `author-time` is kept until the next group starts. Content lines start with
+/// a tab and are skipped; a line git blames can be empty, so its content says
+/// nothing about the position.
+fn parse_blame(bytes: &[u8]) -> Result<Vec<Option<NaiveDate>>> {
+    let text = std::str::from_utf8(bytes).context("git blame returned output that is not UTF-8")?;
+    let mut dates: Vec<Option<NaiveDate>> = Vec::new();
+    let mut pending: Option<usize> = None;
+
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r');
+
+        if line.starts_with('\t') {
+            continue;
+        }
+
+        if let Some(value) = line.strip_prefix("author-time ") {
+            let seconds: i64 = value
+                .trim()
+                .parse()
+                .with_context(|| format!("git blame returned an invalid author time: {value}"))?;
+            let date = DateTime::from_timestamp(seconds, 0)
+                .map(|moment| moment.with_timezone(&Local).date_naive());
+
+            if let Some(number) = pending.take() {
+                assign_date(&mut dates, number, date);
+            }
+            continue;
+        }
+
+        let mut fields = line.split(' ');
+        let Some(commit) = fields.next() else {
+            continue;
+        };
+        let Some(original) = fields.next() else {
+            continue;
+        };
+        let Some(final_line) = fields.next() else {
+            continue;
+        };
+
+        // A record's first field is the object name (`^` marks a boundary
+        // commit); a metadata keyword such as `summary` or `author` is never
+        // hex, so its arbitrary text cannot be read as a line record.
+        let commit = commit.strip_prefix('^').unwrap_or(commit);
+        if !is_object_name(commit) {
+            continue;
+        }
+
+        // The second field is a line number. Keeping the header's final line
+        // pending until its `author-time` is read is what makes the order of
+        // the metadata irrelevant, and what makes a repeated commit's date
+        // its own rather than the previous group's.
+        if !original.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+
+        let Ok(number) = final_line.parse::<usize>() else {
+            continue;
+        };
+
+        pending = Some(number);
+    }
+
+    Ok(dates)
+}
+
+/// Whether `value` has the shape of a full git object name.
+///
+/// A repository with SHA-256 object format uses 64 hex characters; the usual
+/// SHA-1 uses 40. Porcelain never abbreviates the name.
+fn is_object_name(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Record `date` for the 1-based `line`, growing the vector when needed.
+fn assign_date(dates: &mut Vec<Option<NaiveDate>>, line: usize, date: Option<NaiveDate>) {
+    if line == 0 {
+        return;
+    }
+
+    if dates.len() < line {
+        dates.resize(line, None);
+    }
+
+    if let Some(slot) = dates.get_mut(line.saturating_sub(1)) {
+        *slot = date;
+    }
+}
+
+/// Every note under `directories` with uncommitted changes.
+///
+/// The names are git names, relative to the repository root with `/` on every
+/// platform, as [`relative_name`] produces them. Both tracked changes (staged
+/// or not, against `HEAD`) and untracked files are included: either makes a
+/// blame age describe the file as it was, not the file the user is editing.
+///
+/// # Errors
+///
+/// Fails when `git` cannot be run, `HEAD` does not exist, or either status
+/// command fails.
+pub fn dirty_names(root: &Path, directories: &[&str]) -> Result<HashSet<String>> {
+    let mut names = HashSet::new();
+
+    let mut changed = Command::new("git");
+    changed
+        .arg("--no-pager")
+        .args(["diff", "--name-only", "-z", "HEAD", "--"])
+        .current_dir(root);
+    for directory in directories {
+        changed.arg(directory);
+    }
+    let output = changed.output().context("could not run git")?;
+    if !output.status.success() {
+        bail!("git diff failed: {}", stderr(&output));
+    }
+    collect_nul_names(&output.stdout, &mut names);
+
+    let mut untracked = Command::new("git");
+    untracked
+        .arg("--no-pager")
+        .args(["ls-files", "--others", "--exclude-standard", "-z", "--"])
+        .current_dir(root);
+    for directory in directories {
+        untracked.arg(directory);
+    }
+    let output = untracked.output().context("could not run git")?;
+    if !output.status.success() {
+        bail!("git ls-files failed: {}", stderr(&output));
+    }
+    collect_nul_names(&output.stdout, &mut names);
+
+    Ok(names)
+}
+
+/// Read NUL-separated git names into `names`.
+fn collect_nul_names(bytes: &[u8], names: &mut HashSet<String>) {
+    for field in bytes.split(|byte| *byte == 0) {
+        if field.is_empty() {
+            continue;
+        }
+
+        // A non-UTF-8 path can never match a `relative_name` key, so skip it
+        // rather than failing the whole batch and disabling blame everywhere.
+        if let Ok(name) = std::str::from_utf8(field) {
+            names.insert(name.to_owned());
+        }
+    }
 }
 
 /// The newest commit touching each path strictly before `date`.
@@ -938,6 +1124,27 @@ mod tests {
         );
     }
 
+    /// Run git with both dates pinned, so a line's age is not the test's age.
+    fn git_at(root: &Path, args: &[&str], when: &str) {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_AUTHOR_NAME", "bureau")
+            .env("GIT_AUTHOR_EMAIL", "bureau@example.invalid")
+            .env("GIT_COMMITTER_NAME", "bureau")
+            .env("GIT_COMMITTER_EMAIL", "bureau@example.invalid")
+            .env("GIT_AUTHOR_DATE", when)
+            .env("GIT_COMMITTER_DATE", when)
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     /// A repository with one committed file and a second commit changing it.
     fn repository(name: &str) -> Scratch {
         let scratch = Scratch::new(name).unwrap();
@@ -1021,6 +1228,128 @@ mod tests {
         git(unborn.path(), &["init", "-q"]);
         assert!(!has_head(unborn.path()).unwrap());
         assert!(head(unborn.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn blame_dates_follow_the_last_author_date_of_each_line() {
+        let scratch = Scratch::new("git-blame-dates").unwrap();
+        let root = scratch.path();
+        git(root, &["init", "-q"]);
+        scratch.write("f.md", "one\ntwo\n").unwrap();
+        git(root, &["add", "f.md"]);
+        git_at(root, &["commit", "-qm", "one"], "2026-09-01T12:00:00");
+        scratch.write("f.md", "one\nTWO\nthree\n").unwrap();
+        git_at(root, &["commit", "-qam", "two"], "2026-10-01T12:00:00");
+        // A whitespace-only edit must not refresh the first line.
+        scratch.write("f.md", " one\nTWO\nthree\n").unwrap();
+        git_at(root, &["commit", "-qam", "indent"], "2026-11-01T12:00:00");
+
+        let dates = blame_dates(root, Path::new("f.md")).unwrap();
+
+        assert_eq!(dates.len(), 3);
+        assert_eq!(
+            dates.first().copied().flatten(),
+            Some(date(2026, 9, 1)),
+            "{dates:?}"
+        );
+        assert_eq!(
+            dates.get(1).copied().flatten(),
+            Some(date(2026, 10, 1)),
+            "{dates:?}"
+        );
+        assert_eq!(
+            dates.get(2).copied().flatten(),
+            Some(date(2026, 10, 1)),
+            "{dates:?}"
+        );
+    }
+
+    #[test]
+    fn blame_dates_keep_a_repeated_commit_apart() {
+        let scratch = Scratch::new("git-blame-interleaved").unwrap();
+        let root = scratch.path();
+        git(root, &["init", "-q"]);
+        scratch.write("f.md", "one\ntwo\nthree\n").unwrap();
+        git(root, &["add", "f.md"]);
+        git_at(root, &["commit", "-qm", "one"], "2026-09-01T12:00:00");
+        scratch.write("f.md", "one\nTWO\nthree\n").unwrap();
+        git_at(root, &["commit", "-qam", "two"], "2026-10-01T12:00:00");
+
+        let dates = blame_dates(root, Path::new("f.md")).unwrap();
+
+        // The first and third lines are from the first commit; the middle one
+        // is from the second. A parser that only remembers the previous commit
+        // would date the third line with the second commit.
+        assert_eq!(dates.len(), 3);
+        assert_eq!(
+            dates.first().copied().flatten(),
+            Some(date(2026, 9, 1)),
+            "{dates:?}"
+        );
+        assert_eq!(
+            dates.get(1).copied().flatten(),
+            Some(date(2026, 10, 1)),
+            "{dates:?}"
+        );
+        assert_eq!(
+            dates.get(2).copied().flatten(),
+            Some(date(2026, 9, 1)),
+            "{dates:?}"
+        );
+    }
+
+    #[test]
+    fn numeric_commit_metadata_is_not_read_as_a_line_header() {
+        let scratch = Scratch::new("git-blame-numeric-summary").unwrap();
+        let root = scratch.path();
+        git(root, &["init", "-q"]);
+        scratch.write("f.md", "one\ntwo\n").unwrap();
+        git(root, &["add", "f.md"]);
+        git_at(root, &["commit", "-qm", "2026 12"], "2026-09-01T12:00:00");
+
+        let dates = blame_dates(root, Path::new("f.md")).unwrap();
+
+        assert_eq!(dates.len(), 2);
+        assert_eq!(dates.first().copied().flatten(), Some(date(2026, 9, 1)));
+        assert_eq!(dates.get(1).copied().flatten(), Some(date(2026, 9, 1)));
+    }
+
+    #[test]
+    fn a_non_utf8_dirty_path_is_skipped_rather_than_failing_the_batch() {
+        let mut names = HashSet::new();
+
+        collect_nul_names(b"dossiers/a.md\0dossiers/\xff.md\0", &mut names);
+
+        assert!(names.contains("dossiers/a.md"), "{names:?}");
+        assert_eq!(names.len(), 1, "{names:?}");
+    }
+
+    #[test]
+    fn dirty_names_lists_tracked_and_untracked_changes() {
+        let scratch = Scratch::new("git-dirty-names").unwrap();
+        let root = scratch.path();
+        git(root, &["init", "-q"]);
+        scratch.write("dossiers/A.md", "# A\n").unwrap();
+        scratch.write("dossiers/B.md", "# B\n").unwrap();
+        scratch.write("entries/2026-09-19.md", "# E\n").unwrap();
+        git(root, &["add", "-A"]);
+        git_at(root, &["commit", "-qm", "base"], "2026-09-01T12:00:00");
+
+        scratch.write("dossiers/A.md", "# A changed\n").unwrap();
+        scratch.write("dossiers/C.md", "# C\n").unwrap();
+        scratch
+            .write("entries/2026-09-19.md", "# E changed\n")
+            .unwrap();
+
+        let names = dirty_names(root, &["dossiers"]).unwrap();
+
+        assert!(names.contains("dossiers/A.md"), "{names:?}");
+        assert!(names.contains("dossiers/C.md"), "{names:?}");
+        assert!(!names.contains("dossiers/B.md"), "{names:?}");
+        assert!(
+            !names.contains("entries/2026-09-19.md"),
+            "the pathspec should limit the answer: {names:?}"
+        );
     }
 
     #[test]
