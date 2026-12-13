@@ -20,6 +20,7 @@ bureau new entry
 bureau worklog refactor
 bureau tasks
 bureau tasks --all
+bureau tasks --stale
 bureau tasks --quickfix
 bureau report
 bureau report --from "a week ago"

@@ -225,7 +225,7 @@ apply()
 -- the quickfix list. Telescope is optional; those variants warn when it is not
 -- installed.
 --
--- The tasks variants accept `--all`; `doctor` has no such flag. These commands
+-- The tasks variants accept `--all` or `--stale`; `doctor` has no such flag. These commands
 -- need Neovim 0.10+ for `vim.system` and `vim.fs.root`.
 -------------------------------------------------------------------------------
 
