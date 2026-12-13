@@ -449,7 +449,7 @@ pub fn is_dirty(root: &Path, path: &Path) -> Result<bool> {
 /// The author date of every line of `path` at `HEAD`.
 ///
 /// The date is the one git blames the current line on: `author-time` from
-/// `git blame --porcelain`, converted to the machine's local calendar. Lines
+/// `git blame --line-porcelain`, converted to the machine's local calendar. Lines
 /// git cannot attribute are `None`; the vector is indexed by the 0-based line
 /// number, so a task at line 12 reads `dates.get(11)`.
 ///
@@ -465,7 +465,7 @@ pub fn is_dirty(root: &Path, path: &Path) -> Result<bool> {
 pub fn blame_dates(root: &Path, path: &Path) -> Result<Vec<Option<NaiveDate>>> {
     let output = Command::new("git")
         .arg("--no-pager")
-        .args(["blame", "--porcelain", "-w", "--"])
+        .args(["blame", "--line-porcelain", "-w", "--"])
         .arg(relative(root, path))
         .current_dir(root)
         .output()
@@ -478,7 +478,7 @@ pub fn blame_dates(root: &Path, path: &Path) -> Result<Vec<Option<NaiveDate>>> {
     parse_blame(&output.stdout)
 }
 
-/// Read `git blame --porcelain` output into one author date per current line.
+/// Read `git blame --line-porcelain` output into one author date per current line.
 ///
 /// A group starts with `<sha> <orig> <final> <count>` and carries the commit
 /// metadata before its first line. The lines after it each repeat
@@ -489,7 +489,6 @@ pub fn blame_dates(root: &Path, path: &Path) -> Result<Vec<Option<NaiveDate>>> {
 fn parse_blame(bytes: &[u8]) -> Result<Vec<Option<NaiveDate>>> {
     let text = std::str::from_utf8(bytes).context("git blame returned output that is not UTF-8")?;
     let mut dates: Vec<Option<NaiveDate>> = Vec::new();
-    let mut current: Option<NaiveDate> = None;
     let mut pending: Option<usize> = None;
 
     for raw in text.lines() {
@@ -504,17 +503,17 @@ fn parse_blame(bytes: &[u8]) -> Result<Vec<Option<NaiveDate>>> {
                 .trim()
                 .parse()
                 .with_context(|| format!("git blame returned an invalid author time: {value}"))?;
-            current = DateTime::from_timestamp(seconds, 0)
+            let date = DateTime::from_timestamp(seconds, 0)
                 .map(|moment| moment.with_timezone(&Local).date_naive());
 
             if let Some(number) = pending.take() {
-                assign_date(&mut dates, number, current);
+                assign_date(&mut dates, number, date);
             }
             continue;
         }
 
         let mut fields = line.split(' ');
-        let Some(_commit) = fields.next() else {
+        let Some(commit) = fields.next() else {
             continue;
         };
         let Some(original) = fields.next() else {
@@ -524,10 +523,18 @@ fn parse_blame(bytes: &[u8]) -> Result<Vec<Option<NaiveDate>>> {
             continue;
         };
 
-        // A header's second field is a line number. Every other porcelain line
-        // -- author, filename, summary, previous -- has a non-number there, so
-        // this is what tells the two apart without keeping a list of metadata
-        // names git may add later.
+        // A record's first field is the object name (`^` marks a boundary
+        // commit); a metadata keyword such as `summary` or `author` is never
+        // hex, so its arbitrary text cannot be read as a line record.
+        let commit = commit.strip_prefix('^').unwrap_or(commit);
+        if !is_object_name(commit) {
+            continue;
+        }
+
+        // The second field is a line number. Keeping the header's final line
+        // pending until its `author-time` is read is what makes the order of
+        // the metadata irrelevant, and what makes a repeated commit's date
+        // its own rather than the previous group's.
         if !original.bytes().all(|byte| byte.is_ascii_digit()) {
             continue;
         }
@@ -536,19 +543,18 @@ fn parse_blame(bytes: &[u8]) -> Result<Vec<Option<NaiveDate>>> {
             continue;
         };
 
-        if fields.next().is_some() {
-            // A group's first line: the date is in the metadata that follows.
-            pending = Some(number);
-        } else if current.is_some() {
-            assign_date(&mut dates, number, current);
-        }
-    }
-
-    if let Some(number) = pending {
-        assign_date(&mut dates, number, current);
+        pending = Some(number);
     }
 
     Ok(dates)
+}
+
+/// Whether `value` has the shape of a full git object name.
+///
+/// A repository with SHA-256 object format uses 64 hex characters; the usual
+/// SHA-1 uses 40. Porcelain never abbreviates the name.
+fn is_object_name(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Record `date` for the 1-based `line`, growing the vector when needed.
@@ -592,7 +598,7 @@ pub fn dirty_names(root: &Path, directories: &[&str]) -> Result<HashSet<String>>
     if !output.status.success() {
         bail!("git diff failed: {}", stderr(&output));
     }
-    collect_nul_names(&output.stdout, &mut names)?;
+    collect_nul_names(&output.stdout, &mut names);
 
     let mut untracked = Command::new("git");
     untracked
@@ -606,23 +612,24 @@ pub fn dirty_names(root: &Path, directories: &[&str]) -> Result<HashSet<String>>
     if !output.status.success() {
         bail!("git ls-files failed: {}", stderr(&output));
     }
-    collect_nul_names(&output.stdout, &mut names)?;
+    collect_nul_names(&output.stdout, &mut names);
 
     Ok(names)
 }
 
 /// Read NUL-separated git names into `names`.
-fn collect_nul_names(bytes: &[u8], names: &mut HashSet<String>) -> Result<()> {
+fn collect_nul_names(bytes: &[u8], names: &mut HashSet<String>) {
     for field in bytes.split(|byte| *byte == 0) {
         if field.is_empty() {
             continue;
         }
 
-        let name = std::str::from_utf8(field).context("git returned a path that is not UTF-8")?;
-        names.insert(name.to_owned());
+        // A non-UTF-8 path can never match a `relative_name` key, so skip it
+        // rather than failing the whole batch and disabling blame everywhere.
+        if let Ok(name) = std::str::from_utf8(field) {
+            names.insert(name.to_owned());
+        }
     }
-
-    Ok(())
 }
 
 /// The newest commit touching each path strictly before `date`.
@@ -1255,6 +1262,66 @@ mod tests {
             Some(date(2026, 10, 1)),
             "{dates:?}"
         );
+    }
+
+    #[test]
+    fn blame_dates_keep_a_repeated_commit_apart() {
+        let scratch = Scratch::new("git-blame-interleaved").unwrap();
+        let root = scratch.path();
+        git(root, &["init", "-q"]);
+        scratch.write("f.md", "one\ntwo\nthree\n").unwrap();
+        git(root, &["add", "f.md"]);
+        git_at(root, &["commit", "-qm", "one"], "2026-09-01T12:00:00");
+        scratch.write("f.md", "one\nTWO\nthree\n").unwrap();
+        git_at(root, &["commit", "-qam", "two"], "2026-10-01T12:00:00");
+
+        let dates = blame_dates(root, Path::new("f.md")).unwrap();
+
+        // The first and third lines are from the first commit; the middle one
+        // is from the second. A parser that only remembers the previous commit
+        // would date the third line with the second commit.
+        assert_eq!(dates.len(), 3);
+        assert_eq!(
+            dates.first().copied().flatten(),
+            Some(date(2026, 9, 1)),
+            "{dates:?}"
+        );
+        assert_eq!(
+            dates.get(1).copied().flatten(),
+            Some(date(2026, 10, 1)),
+            "{dates:?}"
+        );
+        assert_eq!(
+            dates.get(2).copied().flatten(),
+            Some(date(2026, 9, 1)),
+            "{dates:?}"
+        );
+    }
+
+    #[test]
+    fn numeric_commit_metadata_is_not_read_as_a_line_header() {
+        let scratch = Scratch::new("git-blame-numeric-summary").unwrap();
+        let root = scratch.path();
+        git(root, &["init", "-q"]);
+        scratch.write("f.md", "one\ntwo\n").unwrap();
+        git(root, &["add", "f.md"]);
+        git_at(root, &["commit", "-qm", "2026 12"], "2026-09-01T12:00:00");
+
+        let dates = blame_dates(root, Path::new("f.md")).unwrap();
+
+        assert_eq!(dates.len(), 2);
+        assert_eq!(dates.first().copied().flatten(), Some(date(2026, 9, 1)));
+        assert_eq!(dates.get(1).copied().flatten(), Some(date(2026, 9, 1)));
+    }
+
+    #[test]
+    fn a_non_utf8_dirty_path_is_skipped_rather_than_failing_the_batch() {
+        let mut names = HashSet::new();
+
+        collect_nul_names(b"dossiers/a.md\0dossiers/\xff.md\0", &mut names);
+
+        assert!(names.contains("dossiers/a.md"), "{names:?}");
+        assert_eq!(names.len(), 1, "{names:?}");
     }
 
     #[test]

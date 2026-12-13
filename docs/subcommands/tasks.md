@@ -779,7 +779,7 @@ notes.
 | `src/tasks.rs` (new) | markers, indentation, the tree, headings, the predicates, the renderer, and the line and byte column each node was read from. Pure functions over `&str`, in the style of `src/worklog.rs` |
 | `src/heading.rs` (new) | ATX heading parsing, shared with `bureau report` |
 | `src/commands/tasks.rs` (new) | root, file discovery, reading, selection, the tree and quickfix renderers, the blame provider, printing. The `run` / `run_in` split from `src/commands/worklog.rs` |
-| `src/git.rs` | `blame_dates` reads `git blame --porcelain -w` into one author date per line; `dirty_names` batches the uncommitted check |
+| `src/git.rs` | `blame_dates` reads `git blame --line-porcelain -w` into one author date per line; `dirty_names` batches the uncommitted check |
 | `src/cli.rs` | `Command::Tasks(TasksArgs)` and the args structs |
 | `src/commands/mod.rs` | one `match` arm |
 | `src/commands/sources.rs` (new) | `read_markdown(dir)`, `by_recency`, `relative`, `file_name` and the sealed check, moved out of `src/commands/worklog.rs` and shared |
