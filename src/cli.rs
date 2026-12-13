@@ -81,13 +81,28 @@ pub struct TasksArgs {
     #[arg(long, conflicts_with = "filter")]
     pub menu: bool,
 
-    /// Also list finished and cancelled dossier tasks
-    #[arg(long)]
-    pub all: bool,
+    /// How wide the listing is: the default view, `--all` or `--stale`.
+    #[command(flatten)]
+    pub listing: ListingArgs,
 
     /// Print one `path:line:column:` location per task instead of the tree
     #[arg(long)]
     pub quickfix: bool,
+}
+
+/// The two ways to widen or narrow the task listing.
+///
+/// They are one struct so `TasksArgs` does not collect four unrelated booleans;
+/// the flags themselves stay separate, and clap rejects them together.
+#[derive(Debug, Args)]
+pub struct ListingArgs {
+    /// Also list finished and cancelled dossier tasks
+    #[arg(long)]
+    pub all: bool,
+
+    /// Only list tasks untouched for 30 days or more
+    #[arg(long, conflicts_with = "all")]
+    pub stale: bool,
 }
 
 /// Arguments for `bureau report`.
@@ -226,5 +241,17 @@ mod tests {
         for &arguments in cases {
             assert!(parse(arguments).is_ok(), "{arguments:?} should be accepted");
         }
+    }
+
+    #[test]
+    fn stale_is_a_narrower_view_than_all() {
+        assert!(parse(&["tasks", "--stale"]).is_ok());
+        assert!(parse(&["tasks", "--stale", "--quickfix"]).is_ok());
+        assert!(parse(&["tasks", "--stale", "--filter", "auth"]).is_ok());
+        assert!(parse(&["tasks", "--stale", "--menu"]).is_ok());
+
+        // `--all` widens the listing; `--stale` narrows it. Letting one win
+        // silently is how the two meanings would drift apart.
+        assert!(parse(&["tasks", "--stale", "--all"]).is_err());
     }
 }
