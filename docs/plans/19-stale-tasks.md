@@ -147,9 +147,13 @@ Status: design settled, implementation not started.
 - [ ] `bureau tasks` still writes nothing.
 - [ ] Commit any test/docs corrections.
 
+## 13. Cleanup
+
+- [ ] Delete this plan after the feature is implemented.
+
 ## Out of scope for this plan
 
-- [ ] Held-up task counts in the non-stale views. Separate commit in this branch, after the stale work lands; wording and conditions are decided then.
+- [ ] Held-up task counts in the non-stale views. Separate commit in this branch, after the stale work lands; see [held-up counts](19-held-up-counts.md).
 - [ ] A cache for blame ages.
 - [ ] `bureau dossiers`.
 - [ ] Dossier-level staleness warnings.
