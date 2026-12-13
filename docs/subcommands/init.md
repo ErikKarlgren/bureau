@@ -92,9 +92,10 @@ repository, and leaves other windows' fold settings alone. Folds start open
 It also defines a `:Bureau` command:
 
 - `:Bureau tasks` fills Neovim's quickfix list from `bureau tasks --quickfix`
-  and opens it. `:Bureau tasks --all` also lists finished tasks.
+  and opens it. `:Bureau tasks --all` also lists finished tasks, and
+  `:Bureau tasks --stale` lists only the stale ones.
 - `:Bureau tasks-telescope` opens the same tasks in a Telescope picker without
-  touching the quickfix list; it accepts `--all` too.
+  touching the quickfix list; it accepts `--all` and `--stale` too.
 - `:Bureau doctor` fills the quickfix list from `bureau doctor` and opens it.
   Findings use Vim's warning/error type (`W`/`E`); `bureau doctor` exits 1 when
   it finds errors, but that is not treated as a failure.
