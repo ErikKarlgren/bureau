@@ -135,7 +135,7 @@ those, oldest first. A task is as new as the newest bullet under it, so work on
 a subtask keeps its parent fresh; a daily entry's tasks use the entry's date.
 Output is coloured when it goes to a terminal — blue for what can be picked up,
 cyan once it has been started, magenta for what is waiting on somebody, green
-for what is over, yellow for a stale task's age, and dim for the lines that are
+for what is over, yellow for a stale task's age and a wait's held-up count, and dim for the lines that are
 only there to give context — and plain text when it is piped or `NO_COLOR` is
 set. Tasks in a daily entry are listed under their date, oldest first, before
 the dossiers, which follow most recently modified first; `--stale` keeps the

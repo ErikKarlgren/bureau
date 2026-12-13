@@ -1352,9 +1352,13 @@ fn render_bullet(
         palette.context().paint(&plain_bullet(node))
     };
 
-    annotate(base, stale_age, held_up, |age| {
-        palette.warning().paint(&stale_label(age))
-    })
+    annotate(
+        base,
+        stale_age,
+        held_up,
+        |age| palette.warning().paint(&stale_label(age)),
+        |count| palette.warning().paint(&held_up_label(count)),
+    )
 }
 
 /// One node's bullet as plain text, which is what the context style paints.
@@ -1368,10 +1372,16 @@ fn plain_bullet(node: &Node) -> String {
 
 /// One node's bullet with any stale or held-up annotation, still plain.
 fn annotated_plain_bullet(node: &Node, stale_age: Option<u32>, held_up: Option<usize>) -> String {
-    annotate(plain_bullet(node), stale_age, held_up, stale_label)
+    annotate(
+        plain_bullet(node),
+        stale_age,
+        held_up,
+        stale_label,
+        held_up_label,
+    )
 }
 
-/// Append the annotations to `base`, with the stale one drawn by `stale_style`.
+/// Append the annotations to `base`, each drawn by its own style.
 ///
 /// The two leading spaces are the separator: one space is how the task's own
 /// text separates its words, so two is what says this is an annotation.
@@ -1380,6 +1390,7 @@ fn annotate(
     stale_age: Option<u32>,
     held_up: Option<usize>,
     stale_style: impl FnOnce(u32) -> String,
+    held_up_style: impl FnOnce(usize) -> String,
 ) -> String {
     if let Some(age) = stale_age {
         base.push_str("  ");
@@ -1388,7 +1399,7 @@ fn annotate(
 
     if let Some(count) = held_up {
         base.push_str("  ");
-        base.push_str(&held_up_label(count));
+        base.push_str(&held_up_style(count));
     }
 
     base
@@ -1685,6 +1696,22 @@ mod tests {
         assert!(line.contains("\x1b[1;33m[stale: 70d]\x1b[0m"), "{line:?}");
         assert!(
             line.contains(" old  \x1b[1;33m"),
+            "the text stays plain: {line:?}"
+        );
+    }
+
+    #[test]
+    fn a_held_up_count_is_bold_yellow_and_the_text_is_plain() {
+        let out = Tree::parse("- [?] wait\n  - [ ] child\n").render(
+            Section::Blocked,
+            Scope::Actions,
+            Palette::ON,
+        );
+
+        let line = out.first().unwrap_or_else(|| panic!("no line in {out:?}"));
+        assert!(line.contains("\x1b[1;33m[held up: 1]\x1b[0m"), "{line:?}");
+        assert!(
+            line.contains(" wait  \x1b[1;33m"),
             "the text stays plain: {line:?}"
         );
     }

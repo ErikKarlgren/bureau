@@ -134,7 +134,7 @@ A dossier with uncommitted changes is not blamed, so its tasks have no ages and
 no stale markers until the changes are committed. An untracked note, or a
 repository with no `HEAD`, is treated the same way. Colour only repeats what
 the text says: the stale annotation is bold yellow in the tree and plain in
-quickfix; the held-up annotation is plain everywhere.
+quickfix; the held-up count is drawn the same way.
 
 If a wait is both stale and hiding work, the stale annotation comes first:
 
@@ -412,7 +412,7 @@ emphasis, and prints byte for byte what it printed before colour existed.
 | every other task line | dim |
 | a bullet with no marker | dim |
 | `[stale: 73d]` | bold yellow |
-| `[held up: N]` | plain |
+| `[held up: N]` | bold yellow |
 | `path:line:column:` in `--quickfix` | cyan |
 | the task text after that location | plain |
 | `No actionable tasks` and `No stale tasks` | plain |
@@ -439,8 +439,9 @@ marker, and covers the whole line.
 **The stale annotation is not a section marker.** It is drawn bold yellow
 wherever a stale task prints, even on a line the section is only using as
 context, and it is appended after the task text rather than around a marker.
-The held-up annotation is plain: the `[?]` already carries the state, and the
-count is a note about the subtree rather than about the line's hue.
+The held-up annotation is bold yellow in the tree for the same reason: the
+`[?]` already carries the state, but the count is a warning that work is
+hidden. In quickfix both annotations are plain.
 
 **The palette is the eight basic `ANSI` colours**, plus the bold and dim
 attributes: no 256-colour, no truecolor, and no bright slots, so the terminal's
@@ -863,9 +864,10 @@ the tree inside a block never sees a bullet from another block.
   marks every task; the future clamps to zero; the oldest stale age and count
   are reported for ordering.
 - Annotations: the marker follows two spaces; the stale marker is bold yellow
-  and the text stays plain; a wait with hidden work says `[held up: N]`; the
-  count excludes the wait and finished tasks, includes nested work, and is
-  suppressed under `--all` and `--stale`; stale comes before held-up.
+  and the text stays plain; a wait with hidden work says `[held up: N]`, also
+  bold yellow, and the count excludes the wait and finished tasks, includes
+  nested work, and is suppressed under `--all` and `--stale`; stale comes
+  before held-up.
 - Colour in the renderer: a coloured run paints the marker and leaves the text
   alone, dims a line that is only there for context, dims a bullet with no
   marker, and with colour off produces exactly the plain lines.
