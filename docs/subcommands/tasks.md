@@ -200,7 +200,7 @@ select one dossier, and only that dossier is blamed.
   stale run, entries stay first and dossiers follow by their oldest stale task,
   then by the number of stale tasks and finally by name.
 - Annotations follow a task's text after two spaces. A wait in the default view
-  says `[held up: N]`; an open task says `[stale: Nd]` when it is at least 30
+  says `[held up: N]`; an open task says `[stale: 73d]` when it is at least 30
   days old. When both apply, stale comes first. The note itself is never
   changed, and `--quickfix` carries the same text.
 - Source headings: an entry is `# YYYY-MM-DD (entry)`, a dossier is its file
@@ -347,7 +347,7 @@ path:line:column: text
   four display columns the nesting rule gives it. This is why a nested task can
   say `:3:` while the listing prints it two spaces in.
 - `text` is the task as the listing prints it, at no indentation and with no
-  colour, including any `[stale: Nd]` or `[held up: N]` annotation:
+  colour, including any `[stale: 73d]` or `[held up: N]` annotation:
   `- [ ] …`, `1. [o] …`, and so on. The marker is what says which section the
   task belongs to.
 
@@ -411,7 +411,7 @@ emphasis, and prints byte for byte what it printed before colour existed.
 | `## <heading>` and deeper, from the note | plain |
 | every other task line | dim |
 | a bullet with no marker | dim |
-| `[stale: Nd]` | bold yellow |
+| `[stale: 73d]` | bold yellow |
 | `[held up: N]` | plain |
 | `path:line:column:` in `--quickfix` | cyan |
 | the task text after that location | plain |
@@ -892,7 +892,7 @@ the tree inside a block never sees a bullet from another block.
   under `BLOCKED` with it.
 - The default tree and quickfix put `[held up: N]` on a wait; `--all` prints the
   work without the count.
-- A stale dossier task carries `[stale: Nd]` in the tree and quickfix; a dirty
+- A stale dossier task carries `[stale: 73d]` in the tree and quickfix; a dirty
   dossier is not blamed; a finished-only dossier is not blamed; entries use the
   entry date; the stale empty state says `No stale tasks`.
 - `--stale` widens `BLOCKED`, includes stale work under a fresh wait, keeps
