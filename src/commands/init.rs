@@ -1393,6 +1393,7 @@ vim.api.nvim_out_write("ok\n")
     }
 
     /// The Neovim script that checks the generated user commands.
+    #[cfg(unix)]
     const NVIM_COMMANDS_CHECK: &str = r#"vim.g.bureau_command = vim.fn.getcwd() .. "/bureau-fake"
 
 vim.cmd("Bureau tasks")
