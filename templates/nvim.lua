@@ -449,12 +449,12 @@ vim.api.nvim_create_user_command("Bureau", function(opts)
         )
         return
     end
-    if extra ~= "" and extra ~= "--all" then
+    if extra ~= "" and extra ~= "--all" and extra ~= "--stale" then
         vim.notify("bureau: unknown argument '" .. extra .. "'", vim.log.levels.ERROR)
         return
     end
-    if extra == "--all" and not tasks then
-        vim.notify("bureau: --all is only supported for tasks", vim.log.levels.ERROR)
+    if extra ~= "" and not tasks then
+        vim.notify("bureau: " .. extra .. " is only supported for tasks", vim.log.levels.ERROR)
         return
     end
 
@@ -462,8 +462,8 @@ vim.api.nvim_create_user_command("Bureau", function(opts)
     local flags = {}
     if tasks then
         table.insert(flags, "--quickfix")
-        if extra == "--all" then
-            table.insert(flags, "--all")
+        if extra ~= "" then
+            table.insert(flags, extra)
         end
     end
 

@@ -1392,6 +1392,45 @@ vim.api.nvim_out_write("ok\n")
         );
     }
 
+    /// The Neovim script that checks the generated user commands.
+    const NVIM_COMMANDS_CHECK: &str = r#"vim.g.bureau_command = vim.fn.getcwd() .. "/bureau-fake"
+
+vim.cmd("Bureau tasks")
+local tasks = vim.fn.getqflist()
+assert(#tasks == 1, "tasks quickfix count: " .. #tasks)
+assert(tasks[1].lnum == 2, "tasks lnum: " .. tasks[1].lnum)
+assert(tasks[1].col == 3, "tasks col: " .. tasks[1].col)
+assert(tasks[1].text == "- [ ] fake task", "tasks text: " .. tasks[1].text)
+local task_file = vim.fn.bufname(tasks[1].bufnr)
+assert(task_file:match("dossiers/1 %- test%.md$"), "tasks file: " .. task_file)
+
+vim.cmd("Bureau tasks --all")
+local all = vim.fn.getqflist()
+assert(#all == 1, "all count: " .. #all)
+
+vim.cmd("Bureau tasks --stale")
+local stale = vim.fn.getqflist()
+assert(#stale == 1, "stale count: " .. #stale)
+
+vim.fn.setqflist({ { filename = "sentinel", lnum = 1, col = 1, text = "sentinel" } }, "r")
+if not pcall(require, "telescope") then
+    vim.cmd("Bureau tasks-telescope")
+    assert(vim.fn.getqflist()[1].text == "sentinel", "tasks-telescope touched the quickfix list")
+end
+
+vim.cmd("Bureau doctor")
+local doctor = vim.fn.getqflist()
+assert(#doctor == 1, "doctor count: " .. #doctor)
+assert(doctor[1].type == "W", "doctor type: " .. tostring(doctor[1].type))
+assert(doctor[1].text == "fake warning", "doctor text: " .. doctor[1].text)
+
+vim.fn.setqflist({ { filename = "sentinel", lnum = 1, col = 1, text = "sentinel" } }, "r")
+pcall(vim.cmd, "Bureau doctor --all")
+assert(vim.fn.getqflist()[1].text == "sentinel", "doctor --all changed the quickfix list")
+
+vim.api.nvim_out_write("ok\n")
+"#;
+
     #[cfg(unix)]
     #[test]
     fn the_nvim_commands_fill_quickfix_and_leave_it_alone() {
@@ -1429,44 +1468,7 @@ esac
         permissions.set_mode(0o755);
         fs::set_permissions(&fake, permissions).unwrap();
 
-        scratch
-            .write(
-                "check.lua",
-                r#"vim.g.bureau_command = vim.fn.getcwd() .. "/bureau-fake"
-
-vim.cmd("Bureau tasks")
-local tasks = vim.fn.getqflist()
-assert(#tasks == 1, "tasks quickfix count: " .. #tasks)
-assert(tasks[1].lnum == 2, "tasks lnum: " .. tasks[1].lnum)
-assert(tasks[1].col == 3, "tasks col: " .. tasks[1].col)
-assert(tasks[1].text == "- [ ] fake task", "tasks text: " .. tasks[1].text)
-local task_file = vim.fn.bufname(tasks[1].bufnr)
-assert(task_file:match("dossiers/1 %- test%.md$"), "tasks file: " .. task_file)
-
-vim.cmd("Bureau tasks --all")
-local all = vim.fn.getqflist()
-assert(#all == 1, "all count: " .. #all)
-
-vim.fn.setqflist({ { filename = "sentinel", lnum = 1, col = 1, text = "sentinel" } }, "r")
-if not pcall(require, "telescope") then
-    vim.cmd("Bureau tasks-telescope")
-    assert(vim.fn.getqflist()[1].text == "sentinel", "tasks-telescope touched the quickfix list")
-end
-
-vim.cmd("Bureau doctor")
-local doctor = vim.fn.getqflist()
-assert(#doctor == 1, "doctor count: " .. #doctor)
-assert(doctor[1].type == "W", "doctor type: " .. tostring(doctor[1].type))
-assert(doctor[1].text == "fake warning", "doctor text: " .. doctor[1].text)
-
-vim.fn.setqflist({ { filename = "sentinel", lnum = 1, col = 1, text = "sentinel" } }, "r")
-pcall(vim.cmd, "Bureau doctor --all")
-assert(vim.fn.getqflist()[1].text == "sentinel", "doctor --all changed the quickfix list")
-
-vim.api.nvim_out_write("ok\n")
-"#,
-            )
-            .unwrap();
+        scratch.write("check.lua", NVIM_COMMANDS_CHECK).unwrap();
 
         let output = std::process::Command::new("nvim")
             .current_dir(scratch.path())
@@ -1500,6 +1502,10 @@ vim.api.nvim_out_write("ok\n")
         assert!(
             args.lines().any(|line| line == "tasks --quickfix --all"),
             "the --all flag was not passed through: {args:?}"
+        );
+        assert!(
+            args.lines().any(|line| line == "tasks --quickfix --stale"),
+            "the --stale flag was not passed through: {args:?}"
         );
         assert!(
             !args.lines().any(|line| line.starts_with("doctor --all")),
